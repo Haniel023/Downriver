@@ -100,15 +100,13 @@ The window uses the web engine built into Windows. Close it and that memory is f
 
 ### Saving videos
 
-<img src="docs/popup.png" alt="The extension's menu listing a video found on the page" width="420" align="right">
+<p align="center"><img src="docs/popup.png" alt="The extension's menu listing a video found on the page" width="560"></p>
 
 Play a video, and the Downriver button in your browser shows a ▶ mark. Click it, then **Download**.
 
 It works with ordinary video files and with most HLS and DASH streams. You can also paste the address of an `.m3u8` or `.mpd` playlist into the app.
 
 Downriver doesn't save copy-protected, encrypted or live videos, or anything from YouTube, whose terms don't allow it. Please only download what you have the right to keep.
-
-<br clear="right">
 
 ## Questions
 

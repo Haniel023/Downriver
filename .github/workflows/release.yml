@@ -36,7 +36,7 @@ jobs:
           mkdir out
           copy target/release/bundle/nsis/*-setup.exe out/Downriver-Setup.exe
           cd out
-          "$((Get-FileHash Downriver-Setup.exe).Hash.ToLower())  Downriver-Setup.exe" | Out-File SHA256SUMS.txt -Encoding ascii
+          "$((Get-FileHash Downriver-Setup.exe).Hash.ToLower())  Downriver-Setup.exe`n" | Out-File SHA256SUMS.txt -Encoding ascii -NoNewline
       - uses: actions/attest-build-provenance@v4
         with:
           subject-path: out/Downriver-Setup.exe
