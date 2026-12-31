@@ -1,0 +1,10 @@
+# Some editions of Windows lack these, so they are loaded when first used. Otherwise
+# Downriver couldn't even start there.
+[target.x86_64-pc-windows-msvc]
+rustflags = [
+  "-Clink-arg=/DELAYLOAD:mfplat.dll",
+  "-Clink-arg=/DELAYLOAD:mfreadwrite.dll",
+  "-Clink-arg=/DELAYLOAD:wscapi.dll",
+  "-Clink-arg=/IGNORE:4199", # Not every program uses all of them.
+  "-Clink-arg=delayimp.lib",
+]

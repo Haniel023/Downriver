@@ -81,10 +81,18 @@ fn is_block(code: i32) -> bool {
 
 #[cfg(windows)]
 fn antivirus_is_on() -> bool {
+    use windows::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
     use windows::Win32::System::SecurityCenter::{
         WSC_SECURITY_PROVIDER_ANTIVIRUS, WSC_SECURITY_PROVIDER_HEALTH,
         WSC_SECURITY_PROVIDER_HEALTH_GOOD, WscGetSecurityProviderHealth,
     };
+    use windows::core::w;
+
+    // Windows Server lacks it, and calling it there would crash.
+    // SAFETY: this is Windows' own library, loaded from its system folder.
+    if unsafe { LoadLibraryExW(w!("wscapi.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) }.is_err() {
+        return false;
+    }
     let mut health = WSC_SECURITY_PROVIDER_HEALTH(-1);
     // SAFETY: `health` is a valid place for the answer.
     let asked = unsafe {

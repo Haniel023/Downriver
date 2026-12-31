@@ -83,7 +83,8 @@ mod media_foundation {
     use tokio_util::sync::CancellationToken;
     use windows::Win32::Media::MediaFoundation::*;
     use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
-    use windows::core::{GUID, HSTRING, Result};
+    use windows::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+    use windows::core::{GUID, HSTRING, Result, w};
 
     use super::super::adts::Header;
     use super::super::ts::{self, Kind, Unit};
@@ -98,6 +99,18 @@ mod media_foundation {
         out: &Path,
         cancel: &CancellationToken,
     ) -> std::result::Result<(), Error> {
+        // The N editions of Windows come without Media Foundation, and calling it would crash.
+        // SAFETY: these are Windows' own libraries, loaded from its system folder.
+        let missing = [w!("mfplat.dll"), w!("mfreadwrite.dll")]
+            .into_iter()
+            .any(|name| unsafe {
+                LoadLibraryExW(name, None, LOAD_LIBRARY_SEARCH_SYSTEM32).is_err()
+            });
+        if missing {
+            return Err(unsupported(
+                "This edition of Windows can't combine videos. Add Microsoft's Media Feature Pack, then try again.",
+            ));
+        }
         // SAFETY: every object is created and released inside `write`, between starting and
         // stopping COM and Media Foundation on this thread.
         let result = unsafe {

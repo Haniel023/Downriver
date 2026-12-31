@@ -20,6 +20,8 @@ jobs:
           cache: npm
       - name: Update Rust
         run: rustup update stable
+      - name: Check that it starts without Media Foundation
+        run: cargo test --locked -p downriver-engine --lib
       # GitHub's servers lack it, and Downriver combines videos with it.
       - name: Add Media Foundation
         run: Install-WindowsFeature Server-Media-Foundation
