@@ -81,6 +81,7 @@ export interface Settings {
   folders: Partial<Record<Category, string>>;
   askFromBrowser: boolean;
   showDetails: boolean;
+  checkForUpdates: boolean;
 }
 
 export interface ExtensionStatus {
@@ -94,6 +95,11 @@ export interface Inspection {
   resumable: boolean;
   category: Category;
   qualities: QualityChoice[];
+}
+
+export interface UpdateProgress {
+  downloaded: number;
+  total: number | null;
 }
 
 export const api = {
@@ -114,5 +120,14 @@ export const api = {
   answer: (id: number, answer: Answer) => invoke<void>("answer", { id, answer }),
   openDetails: (id: number) => invoke<void>("open_details", { id }),
   extensionStatus: () => invoke<ExtensionStatus>("extension_status"),
+  /** The new version to offer, if any. */
+  updateOffer: () => invoke<string | null>("update_offer"),
+  checkForUpdate: () => invoke<string | null>("check_for_update"),
+  declineUpdate: () => invoke<void>("decline_update"),
+  openReleaseNotes: () => invoke<void>("open_release_notes"),
+  /** Closes the app if it works. */
+  installUpdate: () => invoke<void>("install_update"),
+  onUpdateOffer: (f: (version: string | null) => void) => listen<string | null>("update", (e) => f(e.payload)),
+  onUpdateProgress: (f: (p: UpdateProgress) => void) => listen<UpdateProgress>("update-progress", (e) => f(e.payload)),
   onChange: (f: (list: Download[]) => void) => listen<Download[]>("downloads", (e) => f(e.payload)),
 };

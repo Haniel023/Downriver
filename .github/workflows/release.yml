@@ -30,17 +30,22 @@ jobs:
       - name: Test
         run: cargo test --locked -p downriver-engine -p downriver-manager
       - name: Build
-        run: npm run tauri build
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: npx tauri build --config .github/release.json
       - name: Collect the files
         run: |
           mkdir out
           copy target/release/bundle/nsis/*-setup.exe out/Downriver-Setup.exe
           cd out
           "$((Get-FileHash Downriver-Setup.exe).Hash.ToLower())  Downriver-Setup.exe`n" | Out-File SHA256SUMS.txt -Encoding ascii -NoNewline
+      - name: Describe the update for installed copies
+        run: .github/latest.ps1 -Tag $env:GITHUB_REF_NAME -SignatureFile (Get-Item target/release/bundle/nsis/*-setup.exe.sig)
       - uses: actions/attest-build-provenance@v4
         with:
           subject-path: out/Downriver-Setup.exe
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create $env:GITHUB_REF_NAME out/Downriver-Setup.exe out/SHA256SUMS.txt --title "Downriver $($env:GITHUB_REF_NAME.TrimStart('v'))" --notes-file docs/release-notes.md
+        run: gh release create $env:GITHUB_REF_NAME out/Downriver-Setup.exe out/SHA256SUMS.txt out/latest.json --title "Downriver $($env:GITHUB_REF_NAME.TrimStart('v'))" --notes-file docs/release-notes.md

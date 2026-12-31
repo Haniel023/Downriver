@@ -485,6 +485,15 @@ button.copy {
 
 button.start {
   justify-self: start;
+  margin-right: auto;
+}
+
+button.link {
+  padding: 0;
+  color: var(--accent);
+  background: none;
+  border: 0;
+  text-decoration: underline;
 }
 
 .connected {

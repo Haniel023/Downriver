@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Downriver",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Sends downloads to the Downriver app.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAx+wb8djFEetK2rSjVPTG8WGPSKQeTlKbVKijce+R8/jJbpwGWcw5AWS6qTnu3i/qGcWAo+dgwFOpy8I4AyVWcoQOA+I8Y5+drWRGVLCCaoFQCb3XQMvD5ACXpK9W19eLoqqfjdoPo58lzEgBU7qQ1uWoqDIogTTX2L0dKp7Jzqq4pAe5UlpNwJdSqkxUXcX0QvA4HLjScpkPKw+5lLkJvHAfFtFAHQwsAtfRj+GI3CAHZNuynUmjt2GDYvXUwBKQS2hK4KmyKA53lovNcZ+lLNyfgmVnRLzVRAFU8DXthgJmjTbEYX6ktRvJ3+1ppq5JIBw2TZ4/YBAbVZwIO+pgOwIDAQAB",
   "minimum_chrome_version": "116",

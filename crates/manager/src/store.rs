@@ -34,6 +34,7 @@ impl Saved {
                 folders: HashMap::new(),
                 ask_from_browser: true,
                 show_details: true,
+                check_for_updates: true,
             },
             items: Vec::new(),
             sessions: HashMap::new(),

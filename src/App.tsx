@@ -8,12 +8,14 @@ import { bytes } from "./format";
 import { OpenDialog } from "./OpenDialog";
 import { Row } from "./Row";
 import { SettingsDialog } from "./SettingsDialog";
+import { UpdateDialog } from "./UpdateDialog";
 
 type Filter = "all" | "unfinished" | "finished";
 type Open =
   | { dialog: "add"; url: string }
   | { dialog: "settings" }
   | { dialog: "extension" }
+  | { dialog: "update"; version: string }
   | { dialog: "remove" | "open"; download: Download }
   | null;
 
@@ -29,6 +31,7 @@ export default function App() {
   const [filter, setFilter] = useState<Filter>("all");
   const [open, setOpen] = useState<Open>(null);
   const [connected, setConnected] = useState(true);
+  const [newVersion, setNewVersion] = useState<string | null>(null);
   const [error, setError] = useState("");
 
   const run = useCallback((action: Promise<unknown>) => {
@@ -46,6 +49,12 @@ export default function App() {
         setConnected((await api.extensionStatus()).connected);
       }),
     );
+    return () => void listening.then((stop) => stop());
+  }, [run]);
+
+  useEffect(() => {
+    const listening = api.onUpdateOffer(setNewVersion);
+    run(listening.then(async () => setNewVersion(await api.updateOffer())));
     return () => void listening.then((stop) => stop());
   }, [run]);
 
@@ -125,6 +134,16 @@ export default function App() {
         </div>
       )}
 
+      {newVersion && (
+        <div className="notice">
+          <span>Downriver {newVersion} is available.</span>
+          <div className="buttons">
+            <button onClick={() => setOpen({ dialog: "update", version: newVersion })}>Update</button>
+            <button onClick={() => run(api.declineUpdate())}>Not now</button>
+          </div>
+        </div>
+      )}
+
       {!connected && settings.extensionTip && (
         <div className="notice">
           <span>Send downloads from Chrome and Edge straight to Downriver.</span>
@@ -168,8 +187,10 @@ export default function App() {
           onClose={close}
           onSaved={setSettings}
           onSetUpExtension={() => setOpen({ dialog: "extension" })}
+          onUpdate={(version) => setOpen({ dialog: "update", version })}
         />
       )}
+      {open?.dialog === "update" && <UpdateDialog version={open.version} downloads={active} onClose={close} />}
       {open?.dialog === "extension" && <ExtensionDialog onClose={closeExtension} />}
       {open?.dialog === "open" && (
         <OpenDialog download={open.download} onClose={close} onOpen={() => run(api.openFile(open.download.id))} />

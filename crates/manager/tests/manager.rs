@@ -209,6 +209,15 @@ async fn continues_after_closing_the_app() {
     m.shutdown().await;
     let before = find(&m, id).item.downloaded;
 
+    // An update that couldn't be installed leaves the app open and working.
+    m.resume_all().unwrap();
+    assert_eq!(find(&m, id).item.status, Status::Queued);
+    m.reopen();
+    m.resume_all().unwrap();
+    until_moving(&m, id).await;
+    m.shutdown().await;
+    let before = before.max(find(&m, id).item.downloaded);
+
     let m = open(dir.path());
     let view = find(&m, id);
     assert_eq!(

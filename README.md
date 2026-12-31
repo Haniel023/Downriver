@@ -142,7 +142,11 @@ Yes. The extension's button turns Downriver off for one site or everywhere. If D
 
 <br>
 
-To update, run the newer installer, then reload the extension on your browser's extensions page. Unfinished downloads come back paused. To uninstall, use **Installed apps** in Windows Settings.
+Downriver tells you when there's a new version. Choose **Update** and it installs itself and opens again, with unfinished downloads paused. Then reload the extension on your browser's extensions page. Version 0.1.0 doesn't do this yet, so run the newer installer once.
+
+Only updates signed with Downriver's own key are installed. To look for new versions, the app asks GitHub once a day and sends nothing about you or your downloads. You can turn that off in Settings.
+
+To uninstall, use **Installed apps** in Windows Settings.
 
 </details>
 

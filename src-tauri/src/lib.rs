@@ -1,5 +1,6 @@
 mod browser;
 mod tray;
+mod update;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -307,10 +308,15 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     tray::create(app)?;
     browser::connect(app.handle(), downloads.clone(), &data_dir);
     // The browser starts the app this way, to download without a window popping up.
-    if !std::env::args().any(|a| a == BACKGROUND) {
+    let given = |arg| std::env::args().any(|a| a == arg);
+    if !given(BACKGROUND) || given(update::UPDATED) {
         create_window(app.handle())?;
     }
-    tauri::async_runtime::spawn(publish(app.handle().clone(), downloads));
+    tauri::async_runtime::spawn(publish(app.handle().clone(), downloads.clone()));
+    // While working on the app, only check when asked.
+    if !cfg!(debug_assertions) {
+        tauri::async_runtime::spawn(update::watch(app.handle().clone(), downloads));
+    }
     Ok(())
 }
 
@@ -323,6 +329,8 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(update::Updates::default())
         .invoke_handler(tauri::generate_handler![
             list,
             inspect,
@@ -340,7 +348,12 @@ pub fn run() {
             folders,
             question,
             answer,
-            open_details
+            open_details,
+            update::update_offer,
+            update::check_for_update,
+            update::decline_update,
+            update::open_release_notes,
+            update::install_update
         ])
         .setup(setup)
         .build(tauri::generate_context!())

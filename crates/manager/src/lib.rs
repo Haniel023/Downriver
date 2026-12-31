@@ -115,6 +115,9 @@ pub struct Settings {
     /// Open a window for each download that comes from the browser.
     #[serde(default = "on")]
     pub show_details: bool,
+    /// Ask GitHub once a day whether there is a new version.
+    #[serde(default = "on")]
+    pub check_for_updates: bool,
 }
 
 impl Settings {
@@ -603,6 +606,11 @@ impl Manager {
             finished.cancelled().await;
         }
         let _ = self.commit(self.lock());
+    }
+
+    /// Undoes [`Manager::shutdown`], when the app stays open after all. Downloads stay paused.
+    pub fn reopen(&self) {
+        self.lock().closing = false;
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
