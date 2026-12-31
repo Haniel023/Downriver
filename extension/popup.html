@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Downriver</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <p id="status" role="status">Checking for Downriver…</p>
+    <label><input type="checkbox" id="enabled" /> Send downloads to Downriver</label>
+    <label id="site-row" hidden><input type="checkbox" id="site" /> <span>Also on <b id="site-name"></b></span></label>
+    <section id="videos" hidden>
+      <h1>Videos on this page</h1>
+      <ul id="video-list"></ul>
+    </section>
+    <button id="open">Open Downriver</button>
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

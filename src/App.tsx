@@ -1,0 +1,199 @@
+import { useCallback, useEffect, useState } from "react";
+import { AddDialog } from "./AddDialog";
+import { api, type Download, type Settings } from "./api";
+import "./App.css";
+import { Dialog } from "./Dialog";
+import { ExtensionDialog } from "./ExtensionDialog";
+import { bytes } from "./format";
+import { OpenDialog } from "./OpenDialog";
+import { Row } from "./Row";
+import { SettingsDialog } from "./SettingsDialog";
+
+type Filter = "all" | "unfinished" | "finished";
+type Open =
+  | { dialog: "add"; url: string }
+  | { dialog: "settings" }
+  | { dialog: "extension" }
+  | { dialog: "remove" | "open"; download: Download }
+  | null;
+
+const filters: { id: Filter; label: string; empty: string }[] = [
+  { id: "all", label: "All", empty: "" },
+  { id: "unfinished", label: "Unfinished", empty: "Everything has finished." },
+  { id: "finished", label: "Finished", empty: "Nothing has finished yet." },
+];
+
+export default function App() {
+  const [downloads, setDownloads] = useState<Download[] | null>(null);
+  const [settings, setSettings] = useState<Settings | null>(null);
+  const [filter, setFilter] = useState<Filter>("all");
+  const [open, setOpen] = useState<Open>(null);
+  const [connected, setConnected] = useState(true);
+  const [error, setError] = useState("");
+
+  const run = useCallback((action: Promise<unknown>) => {
+    setError("");
+    action.catch((e) => setError(String(e)));
+  }, []);
+
+  useEffect(() => {
+    // Listen before the first read, so no change can fall between the two.
+    const listening = api.onChange(setDownloads);
+    run(
+      listening.then(async () => {
+        setDownloads(await api.list());
+        setSettings(await api.settings());
+        setConnected((await api.extensionStatus()).connected);
+      }),
+    );
+    return () => void listening.then((stop) => stop());
+  }, [run]);
+
+  // Pasting a link anywhere in the window starts a download.
+  useEffect(() => {
+    if (open || !settings) return;
+    const onPaste = (e: ClipboardEvent) => {
+      const text = e.clipboardData?.getData("text").trim() ?? "";
+      if (/^https?:\/\/\S+$/i.test(text)) setOpen({ dialog: "add", url: text });
+    };
+    window.addEventListener("paste", onPaste);
+    return () => window.removeEventListener("paste", onPaste);
+  }, [open, settings]);
+
+  if (!downloads || !settings) return error ? <p className="notice error">{error}</p> : null;
+
+  const inFilter = (d: Download, f: Filter) => f === "all" || (d.status === "completed") === (f === "finished");
+  const shown = downloads.filter((d) => inFilter(d, filter)).reverse();
+  const active = downloads.filter((d) => d.status === "downloading" || d.status === "queued");
+  const stopped = downloads.filter((d) => d.status === "paused" || d.status === "failed");
+  const speed = downloads.reduce((sum, d) => sum + d.speed, 0);
+  const close = () => setOpen(null);
+
+  function closeExtension() {
+    close();
+    run(api.extensionStatus().then((s) => setConnected(s.connected)));
+  }
+
+  function declineTip(current: Settings) {
+    const next = { ...current, extensionTip: false };
+    run(api.setSettings(next).then(() => setSettings(next)));
+  }
+
+  function openFile(d: Download) {
+    if (d.risk) setOpen({ dialog: "open", download: d });
+    else run(api.openFile(d.id));
+  }
+
+  async function openSettings() {
+    // A download's own window can change them too.
+    setSettings(await api.settings());
+    setOpen({ dialog: "settings" });
+  }
+
+  function closeAdd() {
+    close();
+    // The dialog can change a category's folder.
+    run(api.settings().then(setSettings));
+  }
+
+  function remove(d: Download) {
+    if (d.status === "completed") run(api.remove(d.id));
+    else setOpen({ dialog: "remove", download: d });
+  }
+
+  return (
+    <>
+      <header>
+        <button className="primary" onClick={() => setOpen({ dialog: "add", url: "" })}>
+          Add download
+        </button>
+        <button disabled={active.length === 0} onClick={() => run(api.pauseAll())}>
+          Pause all
+        </button>
+        <button disabled={stopped.length === 0} onClick={() => run(api.resumeAll())}>
+          Resume all
+        </button>
+        <button className="last" onClick={() => run(openSettings())}>
+          Settings
+        </button>
+      </header>
+
+      {error && (
+        <div className="notice error" role="alert">
+          <span>{error}</span>
+          <button onClick={() => setError("")}>Dismiss</button>
+        </div>
+      )}
+
+      {!connected && settings.extensionTip && (
+        <div className="notice">
+          <span>Send downloads from Chrome and Edge straight to Downriver.</span>
+          <div className="buttons">
+            <button onClick={() => setOpen({ dialog: "extension" })}>Set up extension</button>
+            <button onClick={() => declineTip(settings)}>Not now</button>
+          </div>
+        </div>
+      )}
+
+      {downloads.length === 0 ? (
+        <main className="empty">
+          <h1>No downloads yet</h1>
+          <p>Download something in your browser, or press Ctrl+V to paste a link.</p>
+        </main>
+      ) : (
+        <main>
+          <nav aria-label="Show">
+            {filters.map((f) => (
+              <button key={f.id} aria-pressed={filter === f.id} onClick={() => setFilter(f.id)}>
+                {f.label} <span>{downloads.filter((d) => inFilter(d, f.id)).length}</span>
+              </button>
+            ))}
+            {speed > 0 && <output>{bytes(speed)}/s</output>}
+          </nav>
+          {shown.length === 0 && <p className="none">{filters.find((f) => f.id === filter)!.empty}</p>}
+          <ul>
+            {shown.map((d) => (
+              <Row key={d.id} download={d} run={run} onOpen={openFile} onRemove={remove} />
+            ))}
+          </ul>
+        </main>
+      )}
+
+      {open?.dialog === "add" && (
+        <AddDialog initialUrl={open.url} settings={settings} onClose={closeAdd} />
+      )}
+      {open?.dialog === "settings" && (
+        <SettingsDialog
+          settings={settings}
+          onClose={close}
+          onSaved={setSettings}
+          onSetUpExtension={() => setOpen({ dialog: "extension" })}
+        />
+      )}
+      {open?.dialog === "extension" && <ExtensionDialog onClose={closeExtension} />}
+      {open?.dialog === "open" && (
+        <OpenDialog download={open.download} onClose={close} onOpen={() => run(api.openFile(open.download.id))} />
+      )}
+      {open?.dialog === "remove" && (
+        <Dialog
+          title="Remove this download?"
+          onClose={close}
+          onSubmit={() => {
+            run(api.remove(open.download.id));
+            close();
+          }}
+        >
+          <p className="wrap">
+            {open.download.filename} hasn't finished. The part already downloaded will be deleted.
+          </p>
+          <div className="buttons">
+            <button type="button" autoFocus onClick={close}>
+              Cancel
+            </button>
+            <button className="danger">Remove</button>
+          </div>
+        </Dialog>
+      )}
+    </>
+  );
+}
