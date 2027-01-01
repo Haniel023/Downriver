@@ -60,6 +60,31 @@ async fn schedule(downloads: Downloads<'_>, id: u64) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn replace_link(downloads: Downloads<'_>, id: u64, url: String) -> Result<(), String> {
+    downloads.replace_link(id, &url).await
+}
+
+/// Answers the question in the window of `id` by continuing another download instead.
+#[tauri::command]
+async fn answer_with(
+    app: AppHandle,
+    downloads: Downloads<'_>,
+    id: u64,
+    unfinished: u64,
+) -> Result<(), String> {
+    downloads.answer_with(id, unfinished).await?;
+    if downloads.settings().show_details {
+        show_download(&app, unfinished);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn clear_finished(downloads: Downloads<'_>) -> Result<(), String> {
+    downloads.clear_finished()
+}
+
+#[tauri::command]
 async fn autostart() -> bool {
     autostart::is_on()
 }
@@ -300,7 +325,9 @@ fn show_download(app: &AppHandle, id: u64) {
             None => {
                 let built = WebviewWindowBuilder::new(&app, &label, WebviewUrl::default())
                     .title("Downriver")
-                    .inner_size(520.0, 660.0)
+                    .inner_size(620.0, 740.0)
+                    // Small screens get a smaller window.
+                    .prevent_overflow()
                     .min_inner_size(440.0, 420.0)
                     // Windows may refuse to give a background app the focus. This at least
                     // puts the window where it can be seen.
@@ -320,6 +347,7 @@ fn show_download(app: &AppHandle, id: u64) {
 fn create_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let config = app.config().app.windows.iter().find(|w| w.label == MAIN);
     let config = config.expect("the main window is configured");
+    app.state::<update::Updates>().window_opened();
     WebviewWindowBuilder::from_config(app, config)?.build()
 }
 
@@ -389,6 +417,9 @@ pub fn run() {
             answer,
             open_details,
             schedule,
+            replace_link,
+            answer_with,
+            clear_finished,
             autostart,
             set_autostart,
             update::update_offer,

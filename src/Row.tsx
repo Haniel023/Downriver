@@ -12,9 +12,10 @@ interface Props {
   run: (action: Promise<unknown>) => void;
   onOpen: (download: Download) => void;
   onRemove: (download: Download) => void;
+  onNewLink: (download: Download) => void;
 }
 
-export function Row({ download: d, run, onOpen, onRemove }: Props) {
+export function Row({ download: d, run, onOpen, onRemove, onNewLink }: Props) {
   const action = (name: string, icon: ReactNode, onClick: () => void, disabled = false) => (
     <button className="icon" title={name} aria-label={`${name}: ${d.filename}`} disabled={disabled} onClick={onClick}>
       {icon}
@@ -32,6 +33,7 @@ export function Row({ download: d, run, onOpen, onRemove }: Props) {
         {trouble(d) && action("Try now", <Icon name="retry" />, () => run(api.resume(d.id)))}
         {(d.status === "paused" || d.status === "failed") &&
           action("Download on schedule", <Icon name="schedule" />, () => run(api.schedule(d.id)))}
+        {d.status === "failed" && action("Continue with a new link", <Icon name="link" />, () => onNewLink(d))}
         {d.status === "paused" && action("Resume", <Icon name="resume" />, () => run(api.resume(d.id)))}
         {d.status === "failed" && action("Try again", <Icon name="retry" />, () => run(api.resume(d.id)))}
         {d.status === "completed" && (

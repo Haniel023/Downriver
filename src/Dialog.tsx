@@ -4,11 +4,13 @@ interface Props {
   title: string;
   onClose: () => void;
   onSubmit: () => void;
+  /** Uses more of the window, where there is room. */
+  wide?: boolean;
   children: ReactNode;
 }
 
 /** The browser's own dialog, which handles focus and the Esc key. */
-export function Dialog({ title, onClose, onSubmit, children }: Props) {
+export function Dialog({ title, onClose, onSubmit, wide, children }: Props) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const dialog = ref.current!;
@@ -19,6 +21,7 @@ export function Dialog({ title, onClose, onSubmit, children }: Props) {
   return (
     <dialog
       ref={ref}
+      className={wide ? "wide" : undefined}
       aria-labelledby="dialog-title"
       onCancel={(e) => {
         e.preventDefault();

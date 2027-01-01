@@ -48,7 +48,7 @@ export function ExtensionDialog({ onClose }: { onClose: () => void }) {
             <div key={p.browser}>{copyable(p.address, `${p.browser} address`)}</div>
           ))}
         </li>
-        <li>Turn on Developer mode on that page.</li>
+        <li>Turn on Developer mode on that page, and leave it on.</li>
         <li>
           Choose Load unpacked, paste this folder and select it.
           {status && copyable(status.folder, "extension folder")}

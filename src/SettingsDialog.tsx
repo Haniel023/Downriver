@@ -63,7 +63,10 @@ export function SettingsDialog({ settings, onClose, onSaved, onSetUpExtension, o
   );
 
   return (
-    <Dialog title="Settings" onClose={onClose} onSubmit={save}>
+    <Dialog title="Settings" wide onClose={onClose} onSubmit={save}>
+<div className="columns">
+<div>
+<h3>Saving</h3>
       <FolderField
         label="Save downloads to"
         value={draft.downloadDir}
@@ -158,7 +161,9 @@ export function SettingsDialog({ settings, onClose, onSaved, onSetUpExtension, o
         </p>
       </div>
 
-      <h3>Windows and browser</h3>
+</div>
+<div>
+      <h3>Windows</h3>
       <label className="check">
         <input type="checkbox" checked={autostart} onChange={(e) => setAutostart(e.target.checked)} />
         Open Downriver in the tray when Windows starts
@@ -172,10 +177,17 @@ export function SettingsDialog({ settings, onClose, onSaved, onSetUpExtension, o
         {check("closeToTray", "Keep downloading after the window closes")}
         <p className="hint">Downriver stays in the system tray. To stop it, right-click its icon and choose Quit.</p>
       </div>
+
+      <h3>Browser</h3>
       {check("askFromBrowser", "Ask where to save downloads from the browser")}
       {check("showDetails", "Show a progress window for downloads from the browser")}
+      <button type="button" className="start" onClick={onSetUpExtension}>
+        Set up browser extension
+      </button>
+
+      <h3>Updates</h3>
       <div className="field">
-        {check("checkForUpdates", "Check for new versions once a day")}
+        {check("checkForUpdates", "Tell me about new versions automatically")}
         <p className="hint" role="status">
           {upToDate ? `Version ${version} is the newest.` : `You have version ${version}.`}{" "}
           <button type="button" className="link" disabled={checking} onClick={checkForUpdate}>
@@ -183,9 +195,8 @@ export function SettingsDialog({ settings, onClose, onSaved, onSetUpExtension, o
           </button>
         </p>
       </div>
-      <button type="button" className="start" onClick={onSetUpExtension}>
-        Set up browser extension
-      </button>
+</div>
+</div>
       <div className="foot">
         {error && (
           <p className="error" role="alert">

@@ -139,7 +139,7 @@ pub struct Settings {
     /// Open a window for each download that comes from the browser.
     #[serde(default = "on")]
     pub show_details: bool,
-    /// Ask GitHub once a day whether there is a new version.
+    /// Ask GitHub every few hours whether there is a new version.
     #[serde(default = "on")]
     pub check_for_updates: bool,
     /// Continue unfinished downloads when the app opens.
@@ -240,6 +240,16 @@ pub struct Question {
     pub resumable: bool,
     pub category: Category,
     pub qualities: Vec<Choice>,
+    /// A download this one could continue.
+    pub unfinished: Option<Unfinished>,
+}
+
+/// Probably the same file, from an earlier link.
+#[derive(Clone, Debug, Serialize)]
+pub struct Unfinished {
+    pub id: u64,
+    pub filename: String,
+    pub downloaded: u64,
 }
 
 /// The answer from the save window.
@@ -706,6 +716,7 @@ impl Manager {
             resumable: p.resumable,
             category: Category::of(&p.filename),
             qualities: p.qualities.clone(),
+            unfinished: unfinished(&state.saved.items, p),
         })
     }
 
@@ -728,6 +739,104 @@ impl Manager {
         let best = download.qualities.first().map(|c| c.quality);
         let quality = best.map(|best| answer.quality.unwrap_or(best));
         push(&mut state, id, download, quality, &answer.dir, answer.when);
+        self.commit(state)
+    }
+
+    /// Uses the link and the sign-in of a download from the browser for one that is already on
+    /// the list, instead of starting over.
+    pub async fn answer_with(self: &Arc<Self>, question: u64, id: u64) -> Result<(), String> {
+        let (url, session) = match self.lock().pending.get(&question) {
+            Some(p) => (p.url.clone(), p.session.clone()),
+            None => return Err("This download is no longer waiting.".into()),
+        };
+        self.relink(id, url, Some(session)).await?;
+        self.dismiss(question);
+        Ok(())
+    }
+
+    /// Continues a download from a new link to the same file.
+    pub async fn replace_link(self: &Arc<Self>, id: u64, url: &str) -> Result<(), String> {
+        self.relink(id, parse_url(url)?, None).await
+    }
+
+    async fn relink(
+        self: &Arc<Self>,
+        id: u64,
+        url: Url,
+        session: Option<Session>,
+    ) -> Result<(), String> {
+        // Nothing may write to the file meanwhile.
+        loop {
+            let finished = {
+                let mut state = self.lock();
+                let active = matches!(state.item(id)?.status, Status::Queued | Status::Downloading);
+                if active {
+                    pause_in(&mut state, id)?;
+                }
+                match state.running.get(&id) {
+                    Some(running) => running.finished.clone(),
+                    None => break self.commit(state)?,
+                }
+            };
+            finished.cancelled().await;
+        }
+        let (item, known) = {
+            let mut state = self.lock();
+            let item = state.item(id)?.clone();
+            let sealed = state.saved.sessions.get(&id);
+            (item, sealed.and_then(|s| Session::unseal(s)))
+        };
+        if item.status == Status::Completed {
+            return Err("This download has already finished.".into());
+        }
+        let fresh = session.is_some();
+        let session = session.or(known).unwrap_or_default();
+        let check = async {
+            let client = engine::client_with_cookies(&Options::default(), session.jar())?;
+            let dest = item.path();
+            if let Some(quality) = item.quality {
+                let request = stream::Request {
+                    headers: session.page_headers(&url),
+                    url: url.clone(),
+                    dest,
+                    quality,
+                };
+                return stream::relink(&client, &request).await;
+            }
+            let request = Request {
+                url: url.clone(),
+                dest,
+                headers: session.headers(),
+                sha256: None,
+            };
+            let remote = engine::relink(&client, &request).await?;
+            // Also catches a page that asks people to sign in.
+            match item.total.is_some() && remote.total != item.total {
+                true => Err(engine::Error::DifferentFile),
+                false => Ok(()),
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(60), check)
+            .await
+            .map_err(|_| "The server took too long to answer.".to_string())?
+            .map_err(|e| message::describe(&e))?;
+
+        let mut state = self.lock();
+        let item = state.item(id)?;
+        item.url = url.into();
+        item.start_at = None;
+        resume_in(&mut state, id)?;
+        if fresh {
+            keep_session(&mut state, id, &session);
+        }
+        self.commit(state)
+    }
+
+    /// Takes finished downloads off the list. The files stay.
+    pub fn clear_finished(self: &Arc<Self>) -> Result<(), String> {
+        let mut state = self.lock();
+        let done = |i: &Item| i.status == Status::Completed && i.safety.is_some();
+        state.saved.items.retain(|i| !done(i));
         self.commit(state)
     }
 
@@ -1055,11 +1164,7 @@ fn push(
         None => filename,
     };
     let filename = free_name(&state.saved.items, dir, &filename);
-    let empty =
-        session.cookies.is_empty() && session.referrer.is_none() && session.user_agent.is_none();
-    if !empty && let Some(sealed) = session.seal() {
-        state.saved.sessions.insert(id, sealed);
-    }
+    keep_session(state, id, &session);
     let now = Now::get();
     let schedule = state.saved.settings.schedule();
     state.saved.items.push(Item {
@@ -1081,6 +1186,41 @@ fn push(
         start_at: (when == When::Scheduled).then(|| schedule.start(None, now)),
     });
     filename
+}
+
+fn keep_session(state: &mut State, id: u64, session: &Session) {
+    let empty =
+        session.cookies.is_empty() && session.referrer.is_none() && session.user_agent.is_none();
+    state.saved.sessions.remove(&id);
+    if !empty && let Some(sealed) = session.seal() {
+        state.saved.sessions.insert(id, sealed);
+    }
+}
+
+/// Finds a stopped download with the same size and kind. Whether it really is the same file
+/// is checked before it continues.
+fn unfinished(items: &[Item], new: &Pending) -> Option<Unfinished> {
+    let kind = |name: &str| Path::new(name).extension().map(|e| e.to_ascii_lowercase());
+    let same = |i: &&Item| {
+        let stopped = match i.status {
+            Status::Paused | Status::Failed => true,
+            Status::Queued => i.error.is_some(),
+            _ => false,
+        };
+        stopped
+            && i.quality.is_none()
+            && i.downloaded > 0
+            && i.total == new.total
+            && kind(&i.filename) == kind(&new.filename)
+    };
+    // The size of a video is only an estimate, and an unknown size matches anything.
+    new.total.filter(|_| new.qualities.is_empty())?;
+    let found = items.iter().rev().find(same)?;
+    Some(Unfinished {
+        id: found.id,
+        filename: found.filename.clone(),
+        downloaded: found.downloaded,
+    })
 }
 
 /// Videos are always saved as MP4, whatever the playlist or the person called them.

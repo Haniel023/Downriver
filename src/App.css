@@ -85,6 +85,7 @@ button.danger:hover:enabled {
 
 header {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   padding: 12px 20px;
   background: var(--surface);
@@ -136,6 +137,7 @@ nav {
   top: 0;
   z-index: 1;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
   padding: 10px 20px 8px 10px;
@@ -160,8 +162,20 @@ nav button span {
   color: var(--muted);
 }
 
-nav output {
+nav input {
+  width: 170px;
   margin-left: auto;
+  padding: 3px 10px;
+  background: var(--surface);
+}
+
+nav button.link {
+  padding: 4px 10px;
+  color: var(--accent);
+}
+
+nav output {
+  margin-left: 12px;
   font-weight: 600;
 }
 
@@ -307,11 +321,32 @@ dialog h2 {
   gap: 4px;
 }
 
+dialog.wide {
+  width: min(940px, calc(100vw - 40px));
+}
+
+.columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr));
+  gap: 16px 48px;
+}
+
+.columns > div {
+  display: grid;
+  align-content: start;
+  gap: 14px;
+}
+
 dialog h3 {
-  margin: 4px 0 -4px;
-  padding-top: 16px;
+  margin: 0;
   font-size: 15px;
   font-weight: 600;
+}
+
+/* Every section but the first of its column. */
+dialog h3:not(:first-child) {
+  margin-top: 4px;
+  padding-top: 16px;
   border-top: 1px solid var(--line);
 }
 
@@ -340,6 +375,67 @@ dialog h3 {
 
 .inline input[type="time"] + .check {
   margin-left: 16px;
+}
+
+textarea {
+  width: 100%;
+  padding: 6px 10px;
+  font: inherit;
+  color: inherit;
+  resize: none;
+  background: var(--ground);
+  border: 1px solid light-dark(#7f9396, #6f8586);
+  border-radius: 5px;
+}
+
+.links {
+  max-height: 190px;
+  padding: 0;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+}
+
+.links li {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 6px 12px;
+}
+
+.links li + li {
+  border-top: 1px solid var(--line);
+}
+
+.links span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.links small {
+  flex: none;
+  max-width: 55%;
+  font-size: inherit;
+  color: var(--muted);
+}
+
+.links small.error {
+  color: var(--danger);
+}
+
+.found {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 12px;
+  background: var(--bed);
+  border-radius: 5px;
+}
+
+.found button {
+  flex: none;
 }
 
 .pair {

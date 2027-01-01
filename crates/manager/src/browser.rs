@@ -61,11 +61,13 @@ pub enum Show {
     Download(u64),
 }
 
-/// Answers the browser until the app exits. `show` opens windows.
+/// Answers the browser until the app exits. `show` opens windows. The extension compares
+/// `version` with its own, to load its new files after an update.
 #[cfg(windows)]
 pub async fn serve(
     manager: Arc<Manager>,
     pipe: &str,
+    version: &'static str,
     show: impl Fn(Show) + Clone + Send + 'static,
 ) -> std::io::Result<()> {
     use tokio::net::windows::named_pipe::ServerOptions;
@@ -80,8 +82,11 @@ pub async fn serve(
         let (manager, show) = (manager.clone(), show.clone());
         tokio::spawn(async move {
             // A browser that gives up halfway is not an error worth reporting.
-            let _ = tokio::time::timeout(Duration::from_secs(30), answer(connected, manager, show))
-                .await;
+            let _ = tokio::time::timeout(
+                Duration::from_secs(30),
+                answer(connected, manager, version, show),
+            )
+            .await;
         });
     }
 }
@@ -90,6 +95,7 @@ pub async fn serve(
 async fn answer(
     pipe: tokio::net::windows::named_pipe::NamedPipeServer,
     manager: Arc<Manager>,
+    version: &str,
     show: impl Fn(Show),
 ) -> std::io::Result<()> {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -118,13 +124,14 @@ async fn answer(
     {
         show(Show::Download(accepted.id));
     }
-    let reply = match result {
+    let mut reply = match result {
         Ok(None) => serde_json::json!({ "ok": true }),
         Ok(Some(a)) => {
             serde_json::json!({ "ok": true, "filename": a.filename, "window": a.window })
         }
         Err(error) => serde_json::json!({ "ok": false, "error": error }),
     };
+    reply["version"] = version.into();
     pipe.write_all(format!("{reply}\n").as_bytes()).await?;
     pipe.flush().await?;
     // Wait for the other side to hang up; closing first could discard the unread reply.

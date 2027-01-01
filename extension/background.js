@@ -1,9 +1,34 @@
-import { ask, siteOf, settings, withSession } from "./shared.js";
+import { ask as send, siteOf, settings, withSession } from "./shared.js";
 import { found, key } from "./videos.js";
+
+let handing = 0;
+
+/** Asks the app, and afterwards makes sure this is the version that came with it. */
+async function ask(message) {
+  const reply = await send(message);
+  // A moment for whatever the reply leads to, such as cancelling the browser's copy.
+  if (reply.version) setTimeout(() => keepUp(reply.version), 2000);
+  return reply;
+}
+
+/** An update of the app replaces the extension's files, which the browser only reads again
+ * when asked to. Tries once for each version, in case the files didn't change. */
+async function keepUp(version) {
+  if (version === chrome.runtime.getManifest().version || handing > 0) return;
+  const { reloadedFor } = await chrome.storage.local.get("reloadedFor");
+  if (reloadedFor === version) return;
+  await chrome.storage.local.set({ reloadedFor: version });
+  if (handing === 0) chrome.runtime.reload();
+}
+
+chrome.runtime.onStartup.addListener(() => {
+  ask({ type: "ping" }).catch(() => {});
+});
 
 // The browser holds a download here until suggest() is called. If Downriver takes it, the
 // browser's copy is cancelled. If anything goes wrong, the browser simply carries on.
 chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
+  handing++;
   handOver(item)
     .catch((e) => {
       console.warn("Left to the browser:", e.message);
@@ -11,7 +36,8 @@ chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
     })
     .then((taken) => {
       if (!taken) suggest();
-    });
+    })
+    .finally(() => handing--);
   return true;
 });
 

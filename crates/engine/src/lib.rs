@@ -8,6 +8,7 @@ mod error;
 mod filename;
 mod http;
 mod limit;
+mod relink;
 mod segmented;
 mod storage;
 pub mod stream;
@@ -24,6 +25,7 @@ pub use error::Error;
 pub use filename::sanitize as sanitize_filename;
 pub use http::{RemoteFile, client, client_with_cookies, probe};
 pub use limit::Limiter;
+pub use relink::relink;
 pub use reqwest;
 pub use storage::{Segment, discard_partial, part_path, saved_bytes};
 

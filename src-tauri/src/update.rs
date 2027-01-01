@@ -9,12 +9,16 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager as _, State};
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_updater::{Update, UpdaterExt};
+use tokio::sync::Notify;
 
 /// Given to the new version when it starts, so that it opens its window.
 pub const UPDATED: &str = "--updated";
 
-const DAY: Duration = Duration::from_secs(24 * 60 * 60);
-const HOUR: Duration = Duration::from_secs(60 * 60);
+const EVERY: Duration = Duration::from_secs(4 * 60 * 60);
+/// Opening the window checks too, unless the last time was this recent.
+const RECENT: Duration = Duration::from_secs(30 * 60);
+/// After a failed check. Perhaps the PC is offline.
+const RETRY: Duration = Duration::from_secs(10 * 60);
 const RELEASES: &str = "https://github.com/Haniel023/Downriver/releases/tag/v";
 
 #[derive(Default)]
@@ -23,6 +27,7 @@ pub struct Updates {
     /// The version someone said "Not now" to. It is offered again after a restart.
     declined: Mutex<Option<String>>,
     installing: AtomicBool,
+    opened: Notify,
 }
 
 #[derive(Clone, Serialize)]
@@ -40,6 +45,11 @@ impl Updates {
             .map(|u| u.version.clone())
     }
 
+    /// Call this when the main window opens, which is a good moment to offer a new version.
+    pub fn window_opened(&self) {
+        self.opened.notify_one();
+    }
+
     /// The version to offer, if any.
     fn offer(&self) -> Option<String> {
         let version = self.version()?;
@@ -48,29 +58,38 @@ impl Updates {
     }
 }
 
-/// Looks for a new version soon after the start and then once a day.
+/// Looks for a new version soon after the start, every few hours and when the window opens.
 pub async fn watch(app: AppHandle, downloads: Arc<Manager>) {
+    let updates = app.state::<Updates>();
     // Let the app finish starting first.
     tokio::time::sleep(Duration::from_secs(10)).await;
-    let mut checked: Option<Instant> = None;
     loop {
-        let due = checked.is_none_or(|at| at.elapsed() >= DAY);
-        if due && downloads.settings().check_for_updates {
-            let before = app.state::<Updates>().version();
+        let (mut wait, mut recent) = (RETRY, Duration::ZERO);
+        if downloads.settings().check_for_updates {
+            let before = updates.version();
             match check(&app).await {
                 Ok(version) => {
-                    checked = Some(Instant::now());
+                    (wait, recent) = (EVERY, RECENT);
                     if version != before
                         && let Some(version) = version
                     {
                         announce(&app, &version);
                     }
                 }
-                // Perhaps the PC is offline. The next try is in an hour.
                 Err(e) => eprintln!("Couldn't check for updates: {e}"),
             }
         }
-        tokio::time::sleep(HOUR).await;
+        let checked = Instant::now();
+        loop {
+            tokio::select! {
+                _ = tokio::time::sleep_until((checked + wait).into()) => break,
+                _ = updates.opened.notified() => {
+                    if checked.elapsed() >= recent {
+                        break;
+                    }
+                }
+            }
+        }
     }
 }
 

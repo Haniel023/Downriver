@@ -6,7 +6,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use downriver_engine::reqwest::header::HeaderMap;
-use downriver_engine::{Error, Limiter, Options, Outcome, Progress, Request, client, download};
+use downriver_engine::{
+    Error, Limiter, Options, Outcome, Progress, Request, client, download, relink,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
@@ -653,4 +655,51 @@ async fn the_speed_limit_never_delays_pausing_or_lifting_it() {
     outcome.unwrap();
     assert!(began.elapsed() < Duration::from_secs(4));
     assert_only_file(&dest, &server.data());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn continues_from_a_new_link() {
+    let slow = || Server {
+        delay: Duration::from_millis(2),
+        ..Default::default()
+    };
+    let (_, old) = slow().start().await;
+    let (same, same_url) = Server {
+        // Another server of the same site often has its own idea of the version.
+        etag: Mutex::new(Some("\"other\"".into())),
+        ..slow()
+    }
+    .start()
+    .await;
+    let (_, changed_url) = Server {
+        data: Mutex::new(Arc::new(random(8 * MB, 9))),
+        ..slow()
+    }
+    .start()
+    .await;
+    let (_, longer_url) = Server {
+        data: Mutex::new(Arc::new(random(9 * MB, 1))),
+        ..slow()
+    }
+    .start()
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("file.bin");
+    let c = client(&options()).unwrap();
+    let before = fetch_part(&request(&old, &dest), &options()).await;
+    for url in [&changed_url, &longer_url] {
+        let result = relink(&c, &request(url, &dest)).await;
+        assert!(matches!(result, Err(Error::DifferentFile)), "{result:?}");
+    }
+    let new = request(&same_url, &dest);
+    relink(&c, &new).await.unwrap();
+    same.sent.store(0, SeqCst);
+    fetch(&new, &options(), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_only_file(&dest, &same.data());
+    // Only the rest was fetched, apart from a little overlap between connections.
+    let rest = 8 * MB as u64 - before;
+    let sent = same.sent.load(SeqCst);
+    assert!(sent < rest + MB as u64, "{sent} sent for {rest}");
 }

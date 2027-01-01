@@ -29,6 +29,9 @@ pub fn describe(error: &Error) -> String {
         Error::ChecksumMismatch { .. } => {
             "The file arrived damaged. Try again to download it from the start.".into()
         }
+        Error::DifferentFile => {
+            "That link leads to a different file, so it can't continue this download.".into()
+        }
         Error::Busy => "Another program is already downloading this file.".into(),
         Error::Io(e) => match e.kind() {
             ErrorKind::StorageFull => "The disk is full. Free some space, then try again.".into(),

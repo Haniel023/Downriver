@@ -4,6 +4,7 @@ import { api, type ConnectionState, type Download, scheduledFor, trouble } from 
 import { Channel, percent } from "./Channel";
 import { Dialog } from "./Dialog";
 import { bytes, duration, site } from "./format";
+import { NewLinkDialog } from "./NewLinkDialog";
 import { OpenDialog } from "./OpenDialog";
 import { startText } from "./schedule";
 
@@ -15,7 +16,7 @@ const states: Record<ConnectionState, string> = {
 };
 
 export function Details({ download: d }: { download: Download }) {
-  const [dialog, setDialog] = useState<"cancel" | "open" | null>(null);
+  const [dialog, setDialog] = useState<"cancel" | "open" | "link" | null>(null);
   const [error, setError] = useState("");
   const window = getCurrentWindow();
   const done = percent(d);
@@ -124,6 +125,7 @@ export function Details({ download: d }: { download: Download }) {
         ) : (
           <>
             <button onClick={() => setDialog("cancel")}>Cancel download</button>
+            {(d.status === "failed" || d.status === "paused") && <button onClick={() => setDialog("link")}>New link</button>}
             {start !== null && <button onClick={() => run(api.resume(d.id))}>Start now</button>}
             {trouble(d) && <button onClick={() => run(api.resume(d.id))}>Try now</button>}
             {running ? (
@@ -140,6 +142,7 @@ export function Details({ download: d }: { download: Download }) {
       </div>
 
       {dialog === "open" && <OpenDialog download={d} onClose={() => setDialog(null)} onOpen={open} />}
+      {dialog === "link" && <NewLinkDialog download={d} onClose={() => setDialog(null)} />}
       {dialog === "cancel" && (
         <Dialog title="Cancel this download?" onClose={() => setDialog(null)} onSubmit={() => run(api.remove(d.id))}>
           <p>The part already downloaded will be deleted.</p>

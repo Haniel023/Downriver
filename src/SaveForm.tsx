@@ -1,7 +1,7 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useEffect, useRef, useState } from "react";
 import { api, type Folder, type Question, type Settings, type When } from "./api";
-import { site, sizeText } from "./format";
+import { bytes, site, sizeText } from "./format";
 import { choose, riskText, SaveFields } from "./SaveFields";
 import { ScheduleCheck } from "./schedule";
 
@@ -41,6 +41,18 @@ export function SaveForm({ id, question, folders, settings, onAnswered }: Props)
     }
   }
 
+  async function continueOther(other: number) {
+    setError("");
+    setBusy(true);
+    try {
+      await api.answerWith(id, other);
+      await window.close();
+    } catch (e) {
+      setError(String(e));
+      setBusy(false);
+    }
+  }
+
   return (
     <form
       className="item"
@@ -56,6 +68,17 @@ export function SaveForm({ id, question, folders, settings, onAnswered }: Props)
           {!question.resumable && ". This server doesn't support resuming, so pausing starts over."}
         </p>
       </div>
+      {question.unfinished && (
+        <div className="found">
+          <p className="wrap">
+            You already have {bytes(question.unfinished.downloaded)} of what looks like the same file,{" "}
+            <b>{question.unfinished.filename}</b>.
+          </p>
+          <button type="button" disabled={busy} onClick={() => continueOther(question.unfinished!.id)}>
+            Continue that one
+          </button>
+        </div>
+      )}
       {question.risk && <p className="warning">{riskText(question.risk)}</p>}
       {question.unencrypted && (
         <p className="warning">This link isn't encrypted, so someone on the network could swap the file.</p>

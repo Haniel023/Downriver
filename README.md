@@ -29,6 +29,8 @@ Click a download as you always do. Downriver asks where it should go, splits the
 | ⚡ **Faster where it counts** | Many sites limit the speed of each connection. Downriver opens up to 16 and puts the file together as it arrives. |
 | 🪶 **Barely there** | About 10 MB of memory while downloading from the system tray. |
 | ⏯️ **Never start over** | Lost the internet or restarted the PC? Downriver carries on by itself where it left off, if the site allows resuming. |
+| 🔗 **Expired link? No problem** | Give Downriver a new link to the same file and it keeps the part you already have. |
+| 📋 **Many at once** | Paste a list of links and download them all, now or on schedule. |
 | 🌙 **Downloads while you sleep** | Put big files on a schedule, such as midnight to 6 AM. |
 | 🎚️ **Leaves room for others** | Set a speed limit, and turn it on and off from the tray. |
 | 🎬 **Saves streaming videos** | Pick a quality and get one MP4, with picture and sound together and nothing re-encoded. |
@@ -144,7 +146,16 @@ Yes. The extension's button turns Downriver off for one site or everywhere. If D
 
 <br>
 
-Choose the hours in Settings, then tick **Download on schedule** when you add a download. Downriver has to be running, and the system tray is enough. It can open there by itself when Windows starts, if you turn that on in Settings. It asks Windows to wake a sleeping PC for the schedule, but some PCs don't allow that, and it can't turn on one that is shut down.
+Choose the hours in Settings, then use **Schedule download** in the main window. You can also tick **Download on schedule** whenever you add a download. Downriver has to be running, and the system tray is enough. It can open there by itself when Windows starts, if you turn that on in Settings. It asks Windows to wake a sleeping PC for the schedule, but some PCs don't allow that, and it can't turn on one that is shut down.
+
+</details>
+
+<details>
+<summary><b>My download stopped because its link expired. Do I lose what I have?</b></summary>
+
+<br>
+
+Usually not. Start the download again on the website, and Downriver offers to continue the one you have. Or copy a new link, and choose **New link** in the download's details. Downriver compares the two files first, so it never mixes different ones. The site has to allow resuming.
 
 </details>
 
@@ -153,9 +164,9 @@ Choose the hours in Settings, then tick **Download on schedule** when you add a 
 
 <br>
 
-Downriver tells you when there's a new version. Choose **Update** and it installs itself, opens again and continues your downloads. Then reload the extension on your browser's extensions page. Version 0.1.0 doesn't do this yet, so run the newer installer once.
+Downriver tells you when there's a new version. Choose **Update** and it installs itself, opens again and continues your downloads. From version 0.4.0 on, the browser extension updates itself along with it, as long as Developer mode stays on in your browser's extensions page. Version 0.1.0 doesn't update itself yet, so run the newer installer once.
 
-Only updates signed with Downriver's own key are installed. To look for new versions, the app asks GitHub once a day and sends nothing about you or your downloads. You can turn that off in Settings.
+Only updates signed with Downriver's own key are installed. To look for new versions, the app asks GitHub every few hours and when you open its window. It sends nothing about you or your downloads. You can turn that off in Settings.
 
 To uninstall, use **Installed apps** in Windows Settings.
 

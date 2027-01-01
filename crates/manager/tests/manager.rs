@@ -438,3 +438,39 @@ async fn reads_settings_saved_by_the_first_version() {
     let settings = open(dir.path()).settings();
     assert_eq!((settings.connections, settings.close_to_tray), (5, true));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replaces_a_link_and_clears_what_is_finished() {
+    let base = serve(5).await;
+    let dir = tempfile::tempdir().unwrap();
+    let m = open(dir.path());
+    let id = m
+        .add(&format!("{base}/x"), "x.bin", None, None, None)
+        .unwrap();
+    until_moving(&m, id).await;
+    // A bad link changes nothing except that the download stops.
+    assert!(m.replace_link(id, "ftp://x/").await.is_err());
+    assert!(
+        m.replace_link(id, &format!("{base}/missing"))
+            .await
+            .is_err()
+    );
+    let item = find(&m, id).item;
+    assert_eq!(item.status, Status::Paused);
+    assert!(item.url.ends_with("/x") && item.downloaded > 500_000);
+
+    m.replace_link(id, &format!("{base}/new")).await.unwrap();
+    until_done(&m, id).await;
+    assert!(find(&m, id).item.url.ends_with("/new"));
+    assert!(m.replace_link(id, &format!("{base}/x")).await.is_err());
+    let file = m.finished_file(id).unwrap();
+    assert!(std::fs::read(&file).unwrap() == data());
+
+    let other = m
+        .add_for(When::Later, &format!("{base}/y"), "y.bin", None, None, None)
+        .unwrap();
+    m.clear_finished().unwrap();
+    assert_eq!(m.list().len(), 1);
+    assert_eq!(m.list()[0].item.id, other);
+    assert!(file.exists());
+}

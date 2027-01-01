@@ -17,7 +17,7 @@ pub fn connect(app: &AppHandle, downloads: Arc<Manager>, data_dir: &Path) {
             Show::Main => crate::show_window(&app),
             Show::Download(id) => crate::show_download(&app, id),
         };
-        if let Err(e) = serve(downloads, &pipe_name(), show).await {
+        if let Err(e) = serve(downloads, &pipe_name(), env!("CARGO_PKG_VERSION"), show).await {
             eprintln!("Couldn't listen for the browser: {e}");
         }
     });

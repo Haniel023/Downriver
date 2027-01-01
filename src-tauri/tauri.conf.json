@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Downriver",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "identifier": "io.github.downriver",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -15,10 +15,12 @@
         "label": "main",
         "create": false,
         "title": "Downriver",
-        "width": 920,
-        "height": 620,
+        "width": 1120,
+        "height": 780,
         "minWidth": 560,
-        "minHeight": 420
+        "minHeight": 420,
+        "center": true,
+        "preventOverflow": true
       }
     ],
     "security": {

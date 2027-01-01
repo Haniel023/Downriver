@@ -39,6 +39,8 @@ export interface Question {
   unencrypted: boolean;
   /** For videos that arrive as a playlist, best first. Otherwise empty. */
   qualities: QualityChoice[];
+  /** A download this one could continue, probably of the same file. */
+  unfinished: { id: number; filename: string; downloaded: number } | null;
 }
 
 export type When = "now" | "later" | "scheduled";
@@ -133,6 +135,9 @@ export const api = {
   pause: (id: number) => invoke<void>("pause", { id }),
   resume: (id: number) => invoke<void>("resume", { id }),
   schedule: (id: number) => invoke<void>("schedule", { id }),
+  replaceLink: (id: number, url: string) => invoke<void>("replace_link", { id, url }),
+  answerWith: (id: number, unfinished: number) => invoke<void>("answer_with", { id, unfinished }),
+  clearFinished: () => invoke<void>("clear_finished"),
   pauseAll: () => invoke<void>("pause_all"),
   resumeAll: () => invoke<void>("resume_all"),
   remove: (id: number) => invoke<void>("remove", { id }),

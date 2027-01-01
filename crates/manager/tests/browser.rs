@@ -104,7 +104,7 @@ fn start(dir: &std::path::Path, name: &str) -> (Arc<Manager>, String) {
     let manager = Manager::open(&dir.join("data"), dir.join("files")).unwrap();
     let pipe = format!(r"\\.\pipe\downriver-test-{}-{name}", std::process::id());
     let (m, p) = (manager.clone(), pipe.clone());
-    tokio::spawn(async move { serve(m, &p, |_| {}).await.unwrap() });
+    tokio::spawn(async move { serve(m, &p, "1.2.3", |_| {}).await.unwrap() });
     // Most tests are about the hand-over itself.
     let quiet = Settings {
         ask_from_browser: false,
@@ -123,7 +123,7 @@ async fn takes_over_a_signed_in_download() {
     let reply = send(&pipe, &offer(port, true, Some(BODY.len())).to_string()).await;
     assert_eq!(
         reply,
-        json!({ "ok": true, "filename": "report.zip", "window": false })
+        json!({ "ok": true, "filename": "report.zip", "window": false, "version": "1.2.3" })
     );
     let mut changed = manager.subscribe();
     let done = async {
@@ -282,6 +282,65 @@ async fn asks_where_to_save() {
         assert_eq!(send(&pipe, &ask).await["ok"], true);
     }
     assert_eq!(send(&pipe, &ask).await["ok"], false);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn continues_an_older_download() {
+    let port = site().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (manager, pipe) = start(dir.path(), "continue");
+    manager
+        .set_settings(Settings {
+            ask_from_browser: true,
+            ..manager.settings()
+        })
+        .unwrap();
+    let files = dir.path().join("files");
+    let old = manager
+        .add_for(
+            When::Later,
+            "http://old.test/",
+            "old.zip",
+            Some(files.clone()),
+            Some(BODY.len() as u64),
+            None,
+        )
+        .unwrap();
+    let ask = offer(port, true, Some(BODY.len())).to_string();
+    send(&pipe, &ask).await;
+    // Questions and downloads are numbered together.
+    let question = old + 1;
+    let found = manager.question(question).unwrap().unfinished;
+    assert!(found.is_none(), "nothing has arrived yet");
+    drop(manager);
+
+    // What is left of a download whose link no longer works.
+    std::fs::create_dir_all(&files).unwrap();
+    let mut part = BODY[..100_000].to_vec();
+    part.resize(BODY.len(), 0);
+    std::fs::write(files.join("old.zip.downriver"), part).unwrap();
+    let checkpoint = json!({ "url": "http://old.test/", "total": BODY.len(), "etag": "gone", "last_modified": null,
+                             "segments": [{ "start": 0, "end": BODY.len(), "pos": 100_000 }] });
+    std::fs::write(files.join("old.zip.downriver.json"), checkpoint.to_string()).unwrap();
+    let (manager, pipe) = start(dir.path(), "continue-again");
+    manager
+        .set_settings(Settings {
+            ask_from_browser: true,
+            ..manager.settings()
+        })
+        .unwrap();
+    send(&pipe, &ask).await;
+    let found = manager.question(question).unwrap().unfinished.unwrap();
+    assert_eq!((found.id, found.downloaded), (old, 100_000));
+    manager.answer_with(question, old).await.unwrap();
+    assert!(manager.question(question).is_none());
+    let mut changed = manager.subscribe();
+    while manager.list()[0].item.safety.is_none() {
+        assert_ne!(manager.list()[0].item.status, Status::Failed);
+        changed.changed().await.unwrap();
+    }
+    assert_eq!(manager.list().len(), 1);
+    assert_eq!(std::fs::read(files.join("old.zip")).unwrap(), BODY);
 }
 
 /// Serves the engine's test videos to requests that look like they come from the page.

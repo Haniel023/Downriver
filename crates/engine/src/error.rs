@@ -15,6 +15,8 @@ pub enum Error {
     RemoteChanged,
     #[error("checksum mismatch: expected {expected}, got {actual}")]
     ChecksumMismatch { expected: String, actual: String },
+    #[error("the link leads to a different file")]
+    DifferentFile,
     #[error("this file is already being downloaded")]
     Busy,
     #[error("disk error: {0}")]

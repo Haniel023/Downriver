@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use downriver_engine::reqwest::{Url, header::HeaderMap};
-use downriver_engine::stream::{Request, download, look};
+use downriver_engine::stream::{Request, download, look, relink};
 use downriver_engine::{Error, Options, Outcome, Progress, client, discard_partial, saved_bytes};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -93,6 +93,10 @@ fn body(path: &str) -> Option<Vec<u8>> {
             let once = "#EXTINF:2,\nts0.ts\n#EXTINF:2,\nts1.ts\n#EXTINF:2,\nts2.ts\n";
             Some(format!("#EXTM3U\n{once}#EXT-X-DISCONTINUITY\n{once}#EXT-X-ENDLIST").into())
         }
+        "again.m3u8" => body("ts.m3u8"),
+        "other.m3u8" => Some(
+            "#EXTM3U\n#EXTINF:2,\nts2.ts\n#EXTINF:2,\nts0.ts\n#EXTINF:2,\nts1.ts\n#EXT-X-ENDLIST".into(),
+        ),
         "whole.mpd" => Some(
             "<MPD mediaPresentationDuration='PT6S'><Period><AdaptationSet mimeType='video/mp4'>\
              <Representation id='1' height='108' bandwidth='9'><BaseURL>whole.mp4</BaseURL></Representation></AdaptationSet></Period></MPD>"
@@ -246,11 +250,23 @@ async fn continues_where_it_stopped() {
         Outcome::Paused
     );
     assert!(saved_bytes(&dest).unwrap() > 0 && !dest.exists());
+    // The link expires, and the website gives out another.
+    let to = |path: &str| Request {
+        url: request.url.join(path).unwrap(),
+        ..request.clone()
+    };
+    for other in ["other.m3u8", "twice.m3u8"] {
+        let result = relink(&client, &to(other)).await;
+        assert!(matches!(result, Err(Error::DifferentFile)), "{result:?}");
+    }
+    let request = to("again.m3u8");
+    relink(&client, &request).await.unwrap();
+    site.log.lock().unwrap().clear();
     let done = download(&client, &request, &one, CancellationToken::new(), &tx).await;
     assert_eq!(done.unwrap(), Outcome::Completed(dest.clone()));
     assert!((check(&dest).0 - 6.0).abs() < 0.3);
     let log = site.log.lock().unwrap();
-    assert_eq!(log.iter().filter(|p| *p == "ts0.ts").count(), 1, "{log:?}");
+    assert!(!log.iter().any(|p| p == "ts0.ts"), "{log:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

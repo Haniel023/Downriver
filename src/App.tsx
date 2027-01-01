@@ -1,22 +1,25 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AddDialog } from "./AddDialog";
 import { api, type Download, type Settings } from "./api";
 import "./App.css";
 import { Dialog } from "./Dialog";
 import { ExtensionDialog } from "./ExtensionDialog";
-import { bytes } from "./format";
+import { bytes, site } from "./format";
+import { NewLinkDialog } from "./NewLinkDialog";
 import { OpenDialog } from "./OpenDialog";
 import { Row } from "./Row";
+import { linksIn } from "./SeveralLinks";
 import { SettingsDialog } from "./SettingsDialog";
 import { UpdateDialog } from "./UpdateDialog";
 
 type Filter = "all" | "unfinished" | "finished";
 type Open =
-  | { dialog: "add"; url: string }
+  | { dialog: "add"; text: string; schedule: boolean }
   | { dialog: "settings" }
   | { dialog: "extension" }
+  | { dialog: "clear" }
   | { dialog: "update"; version: string }
-  | { dialog: "remove" | "open"; download: Download }
+  | { dialog: "remove" | "open" | "link"; download: Download }
   | null;
 
 const filters: { id: Filter; label: string; empty: string }[] = [
@@ -33,6 +36,8 @@ export default function App() {
   const [connected, setConnected] = useState(true);
   const [newVersion, setNewVersion] = useState<string | null>(null);
   const [error, setError] = useState("");
+  const [search, setSearch] = useState("");
+  const searchField = useRef<HTMLInputElement>(null);
 
   const run = useCallback((action: Promise<unknown>) => {
     setError("");
@@ -64,12 +69,24 @@ export default function App() {
     return () => void listening.then((stop) => stop());
   }, [run]);
 
-  // Pasting a link anywhere in the window starts a download.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (open || !e.ctrlKey || e.key.toLowerCase() !== "f") return;
+      e.preventDefault();
+      searchField.current?.focus();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open]);
+
+  // Pasting links anywhere in the window starts a download.
   useEffect(() => {
     if (open || !settings) return;
     const onPaste = (e: ClipboardEvent) => {
-      const text = e.clipboardData?.getData("text").trim() ?? "";
-      if (/^https?:\/\/\S+$/i.test(text)) setOpen({ dialog: "add", url: text });
+      const links = linksIn(e.clipboardData?.getData("text") ?? "");
+      if (e.target === searchField.current || links.length === 0) return;
+      e.preventDefault();
+      setOpen({ dialog: "add", text: links.join("\n"), schedule: false });
     };
     window.addEventListener("paste", onPaste);
     return () => window.removeEventListener("paste", onPaste);
@@ -78,7 +95,13 @@ export default function App() {
   if (!downloads || !settings) return error ? <p className="notice error">{error}</p> : null;
 
   const inFilter = (d: Download, f: Filter) => f === "all" || (d.status === "completed") === (f === "finished");
-  const shown = downloads.filter((d) => inFilter(d, filter)).reverse();
+  const words = search.toLowerCase().split(/\s+/).filter(Boolean);
+  const matches = (d: Download) => {
+    const text = `${d.filename} ${site(d.url)}`.toLowerCase();
+    return words.every((w) => text.includes(w));
+  };
+  const shown = downloads.filter((d) => inFilter(d, filter) && matches(d)).reverse();
+  const finished = downloads.filter((d) => d.status === "completed" && d.safety !== null);
   const active = downloads.filter((d) => d.status === "downloading" || d.status === "queued");
   const stopped = downloads.filter((d) => d.status === "paused" || d.status === "failed");
   const speed = downloads.reduce((sum, d) => sum + d.speed, 0);
@@ -99,6 +122,10 @@ export default function App() {
     else run(api.openFile(d.id));
   }
 
+  function newLink(download: Download) {
+    setOpen({ dialog: "link", download });
+  }
+
   function remove(d: Download) {
     if (d.status === "completed") run(api.remove(d.id));
     else setOpen({ dialog: "remove", download: d });
@@ -107,9 +134,10 @@ export default function App() {
   return (
     <>
       <header>
-        <button className="primary" onClick={() => setOpen({ dialog: "add", url: "" })}>
+        <button className="primary" onClick={() => setOpen({ dialog: "add", text: "", schedule: false })}>
           Add download
         </button>
+        <button onClick={() => setOpen({ dialog: "add", text: "", schedule: true })}>Schedule download</button>
         <button disabled={active.length === 0} onClick={() => run(api.pauseAll())}>
           Pause all
         </button>
@@ -161,23 +189,38 @@ export default function App() {
                 {f.label} <span>{downloads.filter((d) => inFilter(d, f.id)).length}</span>
               </button>
             ))}
+            {filter === "finished" && finished.length > 0 && words.length === 0 && (
+              <button className="link" onClick={() => setOpen({ dialog: "clear" })}>
+                Clear finished
+              </button>
+            )}
+            <input
+              ref={searchField}
+              type="search"
+              aria-label="Search downloads"
+              placeholder="Search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
             {speed > 0 && (
               <output>
                 {bytes(speed)}/s{settings.limitSpeed && <span> of {bytes(settings.speedLimit)}/s allowed</span>}
               </output>
             )}
           </nav>
-          {shown.length === 0 && <p className="none">{filters.find((f) => f.id === filter)!.empty}</p>}
+          {shown.length === 0 && <p className="none">
+              {words.length > 0 ? `Nothing here matches "${search.trim()}".` : filters.find((f) => f.id === filter)!.empty}
+            </p>}
           <ul>
             {shown.map((d) => (
-              <Row key={d.id} download={d} run={run} onOpen={openFile} onRemove={remove} />
+              <Row key={d.id} download={d} run={run} onOpen={openFile} onRemove={remove} onNewLink={newLink} />
             ))}
           </ul>
         </main>
       )}
 
       {open?.dialog === "add" && (
-        <AddDialog initialUrl={open.url} settings={settings} onClose={close} />
+        <AddDialog initialText={open.text} schedule={open.schedule} settings={settings} onClose={close} />
       )}
       {open?.dialog === "settings" && (
         <SettingsDialog
@@ -190,6 +233,28 @@ export default function App() {
       )}
       {open?.dialog === "update" && <UpdateDialog version={open.version} downloads={active} continues={settings.continueDownloads} onClose={close} />}
       {open?.dialog === "extension" && <ExtensionDialog onClose={closeExtension} />}
+      {open?.dialog === "link" && <NewLinkDialog download={open.download} onClose={close} />}
+      {open?.dialog === "clear" && (
+        <Dialog
+          title="Clear finished downloads?"
+          onClose={close}
+          onSubmit={() => {
+            run(api.clearFinished());
+            close();
+          }}
+        >
+          <p>
+            This takes {finished.length === 1 ? "1 download" : `all ${finished.length} finished downloads`} off the list.
+            The files stay on your PC.
+          </p>
+          <div className="buttons">
+            <button type="button" onClick={close}>
+              Cancel
+            </button>
+            <button className="primary">Clear</button>
+          </div>
+        </Dialog>
+      )}
       {open?.dialog === "open" && (
         <OpenDialog download={open.download} onClose={close} onOpen={() => run(api.openFile(open.download.id))} />
       )}

@@ -305,7 +305,28 @@ async fn run(
         }
     };
 
-    // Every group of every track gets a file of its own.
+    let (jobs, layout) = plan(&dir, video, audio);
+
+    fetch_all(client, request, options, &cancel, progress, &dir, &jobs).await?;
+
+    let mut last = progress.borrow().clone();
+    last.combining = true;
+    last.connections.clear();
+    progress.send_replace(last);
+    let dest = request.dest.clone();
+    blocking(move || {
+        let (made, extension) = mux::combine(&layout, &dir, &cancel)?;
+        let target = storage::place(&made, &dest.with_extension(extension))?;
+        drop(_lock);
+        // The video is safe by now; leftovers are only untidy.
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(target)
+    })
+    .await
+}
+
+/// Every group of every track gets a file of its own.
+fn plan(dir: &Path, video: Track, audio: Option<Track>) -> (Vec<Job>, Vec<Vec<mux::Part>>) {
     let mut jobs = Vec::new();
     let mut files = 0;
     let mut layout = Vec::new();
@@ -327,23 +348,48 @@ async fn run(
         }
         layout.push(parts);
     }
+    (jobs, layout)
+}
 
-    fetch_all(client, request, options, &cancel, progress, &dir, &jobs).await?;
-
-    let mut last = progress.borrow().clone();
-    last.combining = true;
-    last.connections.clear();
-    progress.send_replace(last);
-    let dest = request.dest.clone();
-    blocking(move || {
-        let (made, extension) = mux::combine(&layout, &dir, &cancel)?;
-        let target = storage::place(&made, &dest.with_extension(extension))?;
-        drop(_lock);
-        // The video is safe by now; leftovers are only untidy.
-        let _ = std::fs::remove_dir_all(&dir);
-        Ok(target)
-    })
-    .await
+/// Continues an unfinished video from a new link, after checking that it is the same video.
+/// Call this while the download isn't running.
+pub async fn relink(client: &Client, request: &Request) -> Result<(), Error> {
+    let dir = storage::part_path(&request.dest);
+    let Some(mut saved) = read_state(&dir) else {
+        // Nothing to keep, but the link should still lead to a video.
+        return look(client, &request.url, &request.headers).await.map(drop);
+    };
+    let _lock = storage::open_locked(&dir.join(LOCK))?;
+    let variants = open(client, &request.url, &request.headers).await?;
+    let variant = pick(&variants, request.quality);
+    let (video, audio) = tracks(client, &request.headers, variant).await?;
+    let (jobs, _) = plan(&dir, video, audio);
+    if jobs.len() != saved.pieces {
+        return Err(Error::DifferentFile);
+    }
+    if let Some(last) = saved.done.checked_sub(1).map(|i| &jobs[i]) {
+        let Piece { url, range, .. } = &last.piece;
+        let mut response = http::get_piece(client, url, &request.headers, *range).await?;
+        let mut data = Vec::new();
+        while let Some(chunk) = response.chunk().await? {
+            data.extend_from_slice(&chunk);
+            if data.len() as u64 > saved.file_len {
+                return Err(Error::DifferentFile);
+            }
+        }
+        let path = dir.join(last.file.to_string());
+        let end = saved.file_len;
+        let same = blocking(move || {
+            let mut ours = vec![0; data.len()];
+            storage::read_at(&File::open(path)?, &mut ours, end - data.len() as u64)?;
+            Ok(ours == data)
+        });
+        if !same.await? {
+            return Err(Error::DifferentFile);
+        }
+    }
+    saved.url = request.url.to_string();
+    Ok(storage::write_json(&dir.join(STATE), &saved)?)
 }
 
 /// The same quality as before, or the nearest if the website changed its list.
