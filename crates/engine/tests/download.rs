@@ -3,10 +3,10 @@
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use downriver_engine::reqwest::header::HeaderMap;
-use downriver_engine::{Error, Options, Outcome, Progress, Request, client, download};
+use downriver_engine::{Error, Limiter, Options, Outcome, Progress, Request, client, download};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
@@ -584,5 +584,73 @@ async fn recovers_from_being_killed() {
         }
     }
     assert!(kills >= 1, "finished before it could be killed");
+    assert_only_file(&dest, &server.data());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn downloads_share_the_speed_limit() {
+    let limiter = Arc::new(Limiter::default());
+    let rate = 4 * MB as u64;
+    limiter.set(Some(rate));
+    let options = Options {
+        limiter: limiter.clone(),
+        ..options()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (server, url) = Server::default().start().await;
+    let (single, single_url) = Server {
+        ranges: false,
+        data: Mutex::new(Arc::new(random(4 * MB, 2))),
+        ..Default::default()
+    }
+    .start()
+    .await;
+    let (a, b) = (dir.path().join("a/a.bin"), dir.path().join("b/b.bin"));
+    for file in [&a, &b] {
+        std::fs::create_dir(file.parent().unwrap()).unwrap();
+    }
+    let began = Instant::now();
+    let (first, second) = (request(&url, &a), request(&single_url, &b));
+    let (x, y) = tokio::join!(
+        fetch(&first, &options, CancellationToken::new()),
+        fetch(&second, &options, CancellationToken::new()),
+    );
+    x.unwrap();
+    y.unwrap();
+    assert_only_file(&a, &server.data());
+    assert_only_file(&b, &single.data());
+    // 12 MB at 4 MB/s.
+    let took = began.elapsed().as_secs_f64();
+    assert!((2.7..4.5).contains(&took), "took {took} seconds");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_speed_limit_never_delays_pausing_or_lifting_it() {
+    let (server, url) = Server::default().start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("file.bin");
+    let request = request(&url, &dest);
+    let options = Options {
+        limiter: Arc::default(),
+        ..options()
+    };
+    options.limiter.set(Some(1000));
+    let after = |ms| tokio::time::sleep(Duration::from_millis(ms));
+
+    let cancel = CancellationToken::new();
+    let began = Instant::now();
+    let (outcome, ()) = tokio::join!(fetch(&request, &options, cancel.clone()), async {
+        after(300).await;
+        cancel.cancel();
+    });
+    assert_eq!(outcome.unwrap(), Outcome::Paused);
+    assert!(began.elapsed() < Duration::from_secs(2));
+
+    let (outcome, ()) = tokio::join!(fetch(&request, &options, CancellationToken::new()), async {
+        after(300).await;
+        options.limiter.set(None);
+    });
+    outcome.unwrap();
+    assert!(began.elapsed() < Duration::from_secs(4));
     assert_only_file(&dest, &server.data());
 }

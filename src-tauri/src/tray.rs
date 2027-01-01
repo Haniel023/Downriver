@@ -1,13 +1,18 @@
 use std::sync::Arc;
 
-use downriver_manager::Manager;
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use downriver_manager::{Manager, Settings};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{App, AppHandle, Manager as _};
+use tauri::{App, AppHandle, Manager as _, Wry};
 
 const ID: &str = "tray";
 
-pub fn create(app: &App) -> tauri::Result<()> {
+struct Limit(CheckMenuItem<Wry>);
+
+pub fn create(app: &App, settings: &Settings) -> tauri::Result<()> {
+    let limit = CheckMenuItem::with_id(app, "limit", "", true, false, None::<&str>)?;
+    app.manage(Limit(limit.clone()));
+    show_limit(app.handle(), settings);
     let item = |id, text| MenuItem::with_id(app, id, text, true, None::<&str>);
     let menu = Menu::with_items(
         app,
@@ -16,6 +21,7 @@ pub fn create(app: &App) -> tauri::Result<()> {
             &PredefinedMenuItem::separator(app)?,
             &item("pause", "Pause all")?,
             &item("resume", "Resume all")?,
+            &limit,
             &PredefinedMenuItem::separator(app)?,
             &item("quit", "Quit")?,
         ],
@@ -33,6 +39,13 @@ pub fn create(app: &App) -> tauri::Result<()> {
             "open" => crate::show_window(app),
             "pause" => with_downloads(app, |d| d.pause_all()),
             "resume" => with_downloads(app, |d| d.resume_all()),
+            "limit" => with_downloads(app, |d| {
+                let settings = d.settings();
+                d.set_settings(Settings {
+                    limit_speed: !settings.limit_speed,
+                    ..settings
+                })
+            }),
             "quit" => crate::quit(app),
             _ => {}
         })
@@ -59,6 +72,15 @@ pub fn show_count(app: &AppHandle, active: usize) {
         };
         let _ = tray.set_tooltip(Some(text));
     }
+}
+
+pub fn show_limit(app: &AppHandle, settings: &Settings) {
+    let Limit(item) = &*app.state::<Limit>();
+    let megabytes = settings.speed_limit as f64 / (1 << 20) as f64;
+    // Two decimals at most, without trailing zeros.
+    let megabytes = (megabytes * 100.0).round() / 100.0;
+    let _ = item.set_text(format!("Limit speed to {megabytes} MB/s"));
+    let _ = item.set_checked(settings.limit_speed);
 }
 
 /// Starting downloads needs the async runtime, which menu events run outside of.

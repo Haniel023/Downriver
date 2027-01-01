@@ -3,6 +3,7 @@ import { api, type Folder, type Inspection, type Settings } from "./api";
 import { Dialog } from "./Dialog";
 import { sizeText } from "./format";
 import { type Choice, choose, SaveFields } from "./SaveFields";
+import { ScheduleCheck } from "./schedule";
 
 interface Props {
   initialUrl: string;
@@ -21,6 +22,7 @@ export function AddDialog({ initialUrl, settings, onClose }: Props) {
   const [check, setCheck] = useState<Check>({ state: "idle" });
   const [error, setError] = useState("");
   const [adding, setAdding] = useState(false);
+  const [scheduled, setScheduled] = useState(false);
 
   // Looks the file up once typing stops, and ignores answers for links that were replaced.
   useEffect(() => {
@@ -56,7 +58,7 @@ export function AddDialog({ initialUrl, settings, onClose }: Props) {
         const latest = await api.settings();
         await api.setSettings({ ...latest, folders: { ...latest.folders, [category]: dir } });
       }
-      await api.add({ url, filename, dir, total: quality?.size ?? check.info.total, quality });
+      await api.add({ url, filename, dir, total: quality?.size ?? check.info.total, quality, when: scheduled ? "scheduled" : "now" });
       onClose();
     } catch (e) {
       setError(String(e));
@@ -84,7 +86,10 @@ export function AddDialog({ initialUrl, settings, onClose }: Props) {
         </p>
       </div>
       {check.state === "ok" && (
-        <SaveFields value={choice} onChange={setChoice} folders={folders} qualities={check.info.qualities} sorted={settings.sortByType} />
+        <>
+          <SaveFields value={choice} onChange={setChoice} folders={folders} qualities={check.info.qualities} sorted={settings.sortByType} />
+          <ScheduleCheck settings={settings} checked={scheduled} onChange={setScheduled} />
+        </>
       )}
       {error && (
         <p className="error" role="alert">
@@ -96,7 +101,7 @@ export function AddDialog({ initialUrl, settings, onClose }: Props) {
           Cancel
         </button>
         <button className="primary" disabled={!ready}>
-          Download
+          {scheduled ? "Schedule" : "Download"}
         </button>
       </div>
     </Dialog>

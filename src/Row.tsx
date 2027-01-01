@@ -1,9 +1,10 @@
 import type { ReactNode } from "react";
-import { api, type Download } from "./api";
+import { api, type Download, scheduledFor, trouble } from "./api";
 import { Channel } from "./Channel";
 import { safetyText, totalText } from "./Details";
 import { bytes, duration } from "./format";
 import { Icon } from "./Icon";
+import { startText } from "./schedule";
 
 interface Props {
   download: Download;
@@ -27,6 +28,10 @@ export function Row({ download: d, run, onOpen, onRemove }: Props) {
       <div className="actions" onDoubleClick={(e) => e.stopPropagation()}>
         {(d.status === "downloading" || d.status === "queued") &&
           action("Pause", <Icon name="pause" />, () => run(api.pause(d.id)))}
+        {scheduledFor(d) !== null && action("Start now", <Icon name="resume" />, () => run(api.resume(d.id)))}
+        {trouble(d) && action("Try now", <Icon name="retry" />, () => run(api.resume(d.id)))}
+        {(d.status === "paused" || d.status === "failed") &&
+          action("Download on schedule", <Icon name="schedule" />, () => run(api.schedule(d.id)))}
         {d.status === "paused" && action("Resume", <Icon name="resume" />, () => run(api.resume(d.id)))}
         {d.status === "failed" && action("Try again", <Icon name="retry" />, () => run(api.resume(d.id)))}
         {d.status === "completed" && (
@@ -53,9 +58,11 @@ function detail(d: Download): string {
       : `${bytes(d.downloaded)} of ${totalText(d)}`;
   const join = (...parts: (string | false)[]) => parts.filter(Boolean).join(" · ");
   const working = d.connections.filter((c) => c.state !== "finished").length;
+  const start = scheduledFor(d);
   switch (d.status) {
     case "queued":
-      return join("Waiting", amount);
+      if (start !== null) return join(`Starts ${startText(start)}`, amount);
+      return trouble(d) ?? join("Waiting", amount);
     case "paused":
       return join("Paused", amount);
     case "failed":

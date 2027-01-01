@@ -1,10 +1,11 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useEffect, useState } from "react";
-import { api, type ConnectionState, type Download } from "./api";
+import { api, type ConnectionState, type Download, scheduledFor, trouble } from "./api";
 import { Channel, percent } from "./Channel";
 import { Dialog } from "./Dialog";
 import { bytes, duration, site } from "./format";
 import { OpenDialog } from "./OpenDialog";
+import { startText } from "./schedule";
 
 const states: Record<ConnectionState, string> = {
   connecting: "Connecting",
@@ -20,7 +21,8 @@ export function Details({ download: d }: { download: Download }) {
   const done = percent(d);
   const running = d.status === "downloading" || d.status === "queued";
   const finished = d.status === "completed";
-  const heading = headline(d, done);
+  const start = scheduledFor(d);
+  const heading = start === null ? headline(d, done) : "Scheduled";
 
   useEffect(() => {
     window.setTitle(`${heading}: ${d.filename}`);
@@ -48,6 +50,8 @@ export function Details({ download: d }: { download: Download }) {
       {!finished && <Channel download={d} />}
       {d.combining && <p className="hint">Everything has arrived. Making it into one video file.</p>}
       {d.status === "failed" && <p className="error">{d.error}</p>}
+      {start !== null && <p className="hint">Starts {startText(start)}.</p>}
+      {trouble(d) && <p className="hint">{trouble(d)}</p>}
 
       <dl>
         <dt>Size</dt>
@@ -120,6 +124,8 @@ export function Details({ download: d }: { download: Download }) {
         ) : (
           <>
             <button onClick={() => setDialog("cancel")}>Cancel download</button>
+            {start !== null && <button onClick={() => run(api.resume(d.id))}>Start now</button>}
+            {trouble(d) && <button onClick={() => run(api.resume(d.id))}>Try now</button>}
             {running ? (
               <button className="primary" onClick={() => run(api.pause(d.id))}>
                 Pause

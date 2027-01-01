@@ -1,8 +1,9 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useEffect, useRef, useState } from "react";
-import { api, type Folder, type Question, type Settings } from "./api";
+import { api, type Folder, type Question, type Settings, type When } from "./api";
 import { site, sizeText } from "./format";
 import { choose, riskText, SaveFields } from "./SaveFields";
+import { ScheduleCheck } from "./schedule";
 
 interface Props {
   id: number;
@@ -14,6 +15,7 @@ interface Props {
 
 export function SaveForm({ id, question, folders, settings, onAnswered }: Props) {
   const [choice, setChoice] = useState(() => choose(question, folders));
+  const [scheduled, setScheduled] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const ready = choice.filename.trim() !== "" && choice.dir.trim() !== "" && !busy;
@@ -25,14 +27,14 @@ export function SaveForm({ id, question, folders, settings, onAnswered }: Props)
     window.setTitle(`Download ${question.filename}?`);
   }, []);
 
-  async function answer(start: boolean) {
+  async function answer(when: When) {
     // The window can pop up while someone is typing elsewhere; that key press isn't an answer.
     if (!ready || Date.now() - opened.current < 700) return;
     setBusy(true);
     try {
       const { filename, dir, category, remember, quality } = choice;
-      await api.answer(id, { filename, dir, start, quality, remember: remember ? category : null });
-      await onAnswered(start);
+      await api.answer(id, { filename, dir, when, quality, remember: remember ? category : null });
+      await onAnswered(when === "now");
     } catch (e) {
       setError(String(e));
       setBusy(false);
@@ -44,7 +46,7 @@ export function SaveForm({ id, question, folders, settings, onAnswered }: Props)
       className="item"
       onSubmit={(e) => {
         e.preventDefault();
-        answer(true);
+        answer(scheduled ? "scheduled" : "now");
       }}
     >
       <div>
@@ -59,6 +61,7 @@ export function SaveForm({ id, question, folders, settings, onAnswered }: Props)
         <p className="warning">This link isn't encrypted, so someone on the network could swap the file.</p>
       )}
       <SaveFields value={choice} onChange={setChoice} folders={folders} qualities={question.qualities} sorted={settings.sortByType} />
+      <ScheduleCheck settings={settings} checked={scheduled} onChange={setScheduled} />
       {error && (
         <p className="error" role="alert">
           {error}
@@ -68,11 +71,11 @@ export function SaveForm({ id, question, folders, settings, onAnswered }: Props)
         <button type="button" onClick={() => window.close()}>
           Don't download
         </button>
-        <button type="button" disabled={!ready} onClick={() => answer(false)}>
+        <button type="button" disabled={!ready} onClick={() => answer("later")}>
           Download later
         </button>
         <button className="primary" autoFocus disabled={!ready}>
-          Start download
+          {scheduled ? "Schedule" : "Start download"}
         </button>
       </div>
     </form>

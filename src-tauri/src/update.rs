@@ -178,6 +178,6 @@ async fn install(app: &AppHandle, updates: &Updates) -> Result<(), String> {
     let _ = tokio::time::timeout(Duration::from_secs(10), downloads.shutdown()).await;
     let result = update.install(installer);
     // Still here, so the installer didn't start.
-    downloads.reopen();
+    downloads.reopen()?;
     result.map_err(|e| format!("Couldn't start the installer: {e}"))
 }

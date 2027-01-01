@@ -7,10 +7,12 @@ interface Props {
   version: string;
   /** The ones that will be paused. */
   downloads: Download[];
+  /** Whether they go on by themselves afterwards. */
+  continues: boolean;
   onClose: () => void;
 }
 
-export function UpdateDialog({ version, downloads, onClose }: Props) {
+export function UpdateDialog({ version, downloads, continues, onClose }: Props) {
   const [installing, setInstalling] = useState(false);
   const [progress, setProgress] = useState<UpdateProgress | null>(null);
   const [error, setError] = useState("");
@@ -38,7 +40,10 @@ export function UpdateDialog({ version, downloads, onClose }: Props) {
     <Dialog title={`Update to Downriver ${version}?`} onClose={() => installing || onClose()} onSubmit={install}>
       <p>
         Downriver will close, update itself and open again.
-        {downloads.length > 0 && " Your downloads will pause, and you can resume them afterwards."}
+        {downloads.length > 0 &&
+          (continues
+            ? " Your downloads will stop meanwhile and then continue."
+            : " Your downloads will pause, and you can resume them afterwards.")}
       </p>
       {restarting.length > 0 && (
         <p className="warning wrap">

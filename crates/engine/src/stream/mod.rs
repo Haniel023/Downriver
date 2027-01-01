@@ -574,9 +574,12 @@ async fn fetch(
                     return Err(unsupported("This video has a piece that is too large."));
                 }
                 got += chunk.len() as u64;
-                let mut m = lock(meter);
-                m.received += chunk.len() as u64;
-                m.connections[slot].downloaded += chunk.len() as u64;
+                {
+                    let mut m = lock(meter);
+                    m.received += chunk.len() as u64;
+                    m.connections[slot].downloaded += chunk.len() as u64;
+                }
+                options.limiter.take(chunk.len()).await;
             }
             match piece.range {
                 Some((start, end)) if data.len() as u64 != end - start => Err(Error::Truncated),

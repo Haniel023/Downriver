@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use downriver_manager::browser::serve;
-use downriver_manager::{Answer, Category, Manager, Safety, Settings, Status};
+use downriver_manager::{Answer, Category, Manager, Safety, Settings, Status, When};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
@@ -237,7 +237,7 @@ async fn asks_where_to_save() {
         filename: "../renamed.zip".into(),
         dir: chosen.clone(),
         remember: Some(Category::Compressed),
-        start: true,
+        when: When::Now,
         quality: None,
     };
     let bad = Answer {
@@ -269,7 +269,7 @@ async fn asks_where_to_save() {
         .answer(
             2,
             Answer {
-                start: false,
+                when: When::Later,
                 ..answer
             },
         )
@@ -348,7 +348,7 @@ async fn saves_a_video_found_on_a_page() {
         filename: "Part 1.5".into(),
         dir: dir.path().join("videos"),
         remember: None,
-        start: true,
+        when: When::Now,
         quality: Some(question.qualities[0].quality),
     };
     manager.answer(1, answer).unwrap();

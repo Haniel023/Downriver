@@ -2,7 +2,7 @@
 
 use std::fs::File;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use reqwest::{Client, Url, header::HeaderMap};
 use tokio::sync::watch;
@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 use crate::storage::{self, Checkpoint, Segment};
 use crate::{
     Connection, ConnectionState, Error, Options, Progress, RemoteFile, Request, WRITE_BUFFER,
-    back_off, blocking, http, write,
+    WRITE_EVERY, back_off, blocking, http, write,
 };
 
 struct Slot {
@@ -131,6 +131,7 @@ impl Shared {
         };
         self.set_state(worker, ConnectionState::Receiving);
         let mut buf = Vec::with_capacity(WRITE_BUFFER);
+        let mut written = Instant::now();
         loop {
             let next = tokio::select! {
                 c = response.chunk() => c.map_err(Error::from),
@@ -139,10 +140,16 @@ impl Shared {
             let stop = match next {
                 Ok(Some(chunk)) => {
                     buf.extend_from_slice(&chunk);
+                    tokio::select! {
+                        _ = self.options.limiter.take(chunk.len()) => {}
+                        _ = self.cancel.cancelled() => {}
+                    }
                     let s = self.segment(i);
-                    if buf.len() < WRITE_BUFFER && s.pos + (buf.len() as u64) < s.end {
+                    let full = buf.len() >= WRITE_BUFFER || written.elapsed() >= WRITE_EVERY;
+                    if !full && s.pos + (buf.len() as u64) < s.end {
                         continue;
                     }
+                    written = Instant::now();
                     None
                 }
                 Ok(None) => Some(Error::Truncated),

@@ -4,16 +4,19 @@ pub mod browser;
 mod kind;
 mod message;
 mod safety;
+mod schedule;
 mod session;
 mod store;
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use downriver_engine::reqwest::{Url, header::HeaderMap};
-use downriver_engine::{self as engine, Connection, Options, Outcome, Progress, Request, Segment};
+use downriver_engine::{
+    self as engine, Connection, Limiter, Options, Outcome, Progress, Request, Segment,
+};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
@@ -24,11 +27,28 @@ pub use engine::stream::{Choice, Quality};
 pub use kind::{Category, Risk};
 pub use safety::Safety;
 use safety::Verdict;
+use schedule::{DAY, Now, Schedule, TimeOfDay};
 pub use session::{Cookie, Session};
 use store::Saved;
 
 /// Speed is averaged over this long, so the number is steady enough to read.
 const SPEED_WINDOW: Duration = Duration::from_secs(3);
+
+/// How often to look for downloads whose time has come.
+const LOOK_EVERY: Duration = Duration::from_secs(5);
+/// Waits between tries after a download lost its connection. The last one repeats.
+const TRY_AGAIN: [Duration; 4] = [
+    Duration::from_secs(10),
+    Duration::from_secs(30),
+    Duration::from_secs(60),
+    Duration::from_secs(120),
+];
+/// Without any progress for this long, a download fails.
+const GIVE_UP: Duration = Duration::from_secs(24 * 60 * 60);
+/// Downloads that can't resume start over each time, which shouldn't go on for long.
+const MOST_RESTARTS: usize = 3;
+/// A slower limit would make servers hang up.
+const SLOWEST: u64 = 10 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -48,6 +68,7 @@ pub struct Item {
     pub filename: String,
     pub dir: PathBuf,
     pub status: Status,
+    /// Why it failed or, in a queued one, what it is waiting to recover from.
     pub error: Option<String>,
     pub total: Option<u64>,
     pub downloaded: u64,
@@ -63,6 +84,9 @@ pub struct Item {
     pub quality: Option<Quality>,
     /// Milliseconds since 1970.
     pub added_at: u64,
+    /// Set for scheduled downloads: when this one may start, or did.
+    #[serde(default)]
+    pub start_at: Option<u64>,
 }
 
 impl Item {
@@ -118,9 +142,37 @@ pub struct Settings {
     /// Ask GitHub once a day whether there is a new version.
     #[serde(default = "on")]
     pub check_for_updates: bool,
+    /// Continue unfinished downloads when the app opens.
+    #[serde(default = "on")]
+    pub continue_downloads: bool,
+    /// Keep the PC from sleeping during downloads, and wake it for scheduled ones.
+    #[serde(default = "on")]
+    pub keep_awake: bool,
+    #[serde(default)]
+    pub limit_speed: bool,
+    /// Bytes per second for all downloads together, while `limit_speed` is on.
+    #[serde(default = "two_megabytes")]
+    pub speed_limit: u64,
+    /// When scheduled downloads start, in minutes since midnight.
+    #[serde(default)]
+    pub schedule_from: TimeOfDay,
+    /// When they stop until the next day, if at all.
+    #[serde(default = "six_in_the_morning")]
+    pub schedule_until: Option<TimeOfDay>,
 }
 
 impl Settings {
+    fn schedule(&self) -> Schedule {
+        Schedule {
+            from: self.schedule_from,
+            until: self.schedule_until,
+        }
+    }
+
+    fn speed(&self) -> Option<u64> {
+        self.limit_speed.then_some(self.speed_limit)
+    }
+
     pub fn folder(&self, category: Category) -> PathBuf {
         if !self.sort_by_type {
             return self.download_dir.clone();
@@ -135,6 +187,23 @@ impl Settings {
 
 fn on() -> bool {
     true
+}
+
+fn two_megabytes() -> u64 {
+    2 << 20
+}
+
+fn six_in_the_morning() -> Option<TimeOfDay> {
+    Some(6 * 60)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum When {
+    Now,
+    /// When someone resumes it.
+    Later,
+    Scheduled,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -181,8 +250,7 @@ pub struct Answer {
     pub dir: PathBuf,
     /// Use this folder for the category from now on.
     pub remember: Option<Category>,
-    /// Otherwise it waits in the list.
-    pub start: bool,
+    pub when: When,
     /// One of the qualities on offer, if any.
     #[serde(default)]
     pub quality: Option<Quality>,
@@ -205,9 +273,19 @@ struct Running {
     live: Live,
 }
 
+/// A download that lost its connection and will try again.
+struct Recovery {
+    at: Instant,
+    tries: usize,
+    /// Since when it got no further than `downloaded`.
+    since: Instant,
+    downloaded: u64,
+}
+
 struct State {
     saved: Saved,
     running: HashMap<u64, Running>,
+    recovering: HashMap<u64, Recovery>,
     pending: HashMap<u64, Pending>,
     closing: bool,
 }
@@ -217,16 +295,93 @@ impl State {
         let found = self.saved.items.iter_mut().find(|i| i.id == id);
         found.ok_or_else(|| "This download is no longer in the list.".into())
     }
+
+    /// Works out when scheduled downloads start, and stops those whose time is over. Returns
+    /// whether anything changed.
+    fn arrange(&mut self, now: Now) -> bool {
+        let schedule = self.saved.settings.schedule();
+        let mut changed = false;
+        for item in &mut self.saved.items {
+            let active = matches!(item.status, Status::Queued | Status::Downloading);
+            let Some(start) = item.start_at.filter(|_| active) else {
+                continue;
+            };
+            let next = schedule.start(Some(start), now);
+            changed |= next != start;
+            item.start_at = Some(next);
+            if next > now.unix && item.status == Status::Downloading {
+                item.status = Status::Queued;
+                if let Some(running) = self.running.get(&item.id) {
+                    running.cancel.cancel();
+                }
+            }
+        }
+        changed
+    }
+
+    /// The position of the next download to start, if one may.
+    fn ready(&self, now: Now) -> Option<usize> {
+        if self.closing || self.running.len() >= self.saved.settings.max_active {
+            return None;
+        }
+        let recovered = |id| {
+            self.recovering
+                .get(id)
+                .is_none_or(|r| r.at <= Instant::now())
+        };
+        self.saved.items.iter().position(|i| {
+            i.status == Status::Queued
+                && i.start_at.is_none_or(|at| at <= now.unix)
+                && recovered(&i.id)
+                // One paused and resumed quickly may still be stopping; it waits its turn.
+                && !self.running.contains_key(&i.id)
+        })
+    }
+
+    /// Plans another try for a download that failed, unless that is pointless.
+    fn recover(&mut self, id: u64, error: &engine::Error) -> bool {
+        let Ok(item) = self.item(id) else {
+            return false;
+        };
+        if !error.is_transient() || item.status != Status::Downloading {
+            return false;
+        }
+        let downloaded = item.downloaded;
+        let starts_over = item.resumable == Some(false) && downloaded > 0;
+        let now = Instant::now();
+        let fresh = Recovery {
+            at: now,
+            tries: 0,
+            since: now,
+            downloaded,
+        };
+        let recovery = self.recovering.entry(id).or_insert(fresh);
+        if downloaded > recovery.downloaded && !starts_over {
+            (recovery.tries, recovery.since) = (0, now);
+        }
+        recovery.downloaded = downloaded;
+        if (starts_over && recovery.tries >= MOST_RESTARTS) || recovery.since.elapsed() > GIVE_UP {
+            self.recovering.remove(&id);
+            return false;
+        }
+        let wait = TRY_AGAIN[recovery.tries.min(TRY_AGAIN.len() - 1)];
+        let asked = error.retry_after().unwrap_or_default();
+        recovery.at = now + wait.max(asked.min(Duration::from_secs(60 * 60)));
+        recovery.tries += 1;
+        true
+    }
 }
 
 pub struct Manager {
     state: Mutex<State>,
     list_file: PathBuf,
     changed: watch::Sender<()>,
+    limiter: Arc<Limiter>,
 }
 
 impl Manager {
-    /// Loads the saved list. Nothing starts on its own: unfinished downloads come back paused.
+    /// Loads the saved list. Unfinished downloads continue after [`Manager::start`], unless the
+    /// settings say otherwise.
     pub fn open(data_dir: &Path, default_download_dir: PathBuf) -> std::io::Result<Arc<Self>> {
         std::fs::create_dir_all(data_dir)?;
         let list_file = data_dir.join("downloads.json");
@@ -234,7 +389,13 @@ impl Manager {
             store::load(&list_file)?.unwrap_or_else(|| Saved::new(default_download_dir));
         for item in &mut saved.items {
             if matches!(item.status, Status::Queued | Status::Downloading) {
-                item.status = Status::Paused;
+                let go_on = saved.settings.continue_downloads || item.start_at.is_some();
+                item.status = if go_on {
+                    Status::Queued
+                } else {
+                    Status::Paused
+                };
+                item.error = None;
             }
             if item.status == Status::Completed {
                 // The check was cut short, or the file is older than this feature.
@@ -243,16 +404,45 @@ impl Manager {
                 item.downloaded = engine::saved_bytes(&item.path()).unwrap_or(0);
             }
         }
+        let limiter = Arc::new(Limiter::default());
+        limiter.set(saved.settings.speed());
         Ok(Arc::new(Self {
             state: Mutex::new(State {
                 saved,
                 running: HashMap::new(),
                 pending: HashMap::new(),
+                recovering: HashMap::new(),
                 closing: false,
             }),
             list_file,
             changed: watch::Sender::new(()),
+            limiter,
         }))
+    }
+
+    /// Continues unfinished downloads, and from then on starts others when their time comes.
+    pub async fn start(self: &Arc<Self>) {
+        let mut look = tokio::time::interval(LOOK_EVERY);
+        loop {
+            look.tick().await;
+            let mut state = self.lock();
+            let now = Now::get();
+            if (state.arrange(now) || state.ready(now).is_some())
+                && let Err(e) = self.commit(state)
+            {
+                eprintln!("{e}");
+            }
+        }
+    }
+
+    /// When the next scheduled download starts, in milliseconds since 1970.
+    pub fn next_start(&self) -> Option<u64> {
+        let (state, now) = (self.lock(), Now::get().unix);
+        let items = state.saved.items.iter();
+        items
+            .filter(|i| i.status == Status::Queued)
+            .filter_map(|i| i.start_at.filter(|at| *at > now))
+            .min()
     }
 
     /// Fires whenever [`Manager::list`] would return something new.
@@ -297,6 +487,17 @@ impl Manager {
         if !(1..=10).contains(&settings.max_active) {
             return Err("Downloads at once must be between 1 and 10.".into());
         }
+        if settings.speed_limit < SLOWEST {
+            return Err("The speed limit must be at least 0.01 MB/s.".into());
+        }
+        let times = [Some(settings.schedule_from), settings.schedule_until];
+        if times.iter().flatten().any(|t| *t >= DAY) {
+            return Err("Choose a time of day for the schedule.".into());
+        }
+        if times[0] == times[1] {
+            return Err("The schedule can't start and stop at the same time.".into());
+        }
+        self.limiter.set(settings.speed());
         let mut state = self.lock();
         state.saved.settings = settings;
         self.commit(state)
@@ -358,6 +559,18 @@ impl Manager {
         total: Option<u64>,
         quality: Option<Quality>,
     ) -> Result<u64, String> {
+        self.add_for(When::Now, url, filename, dir, total, quality)
+    }
+
+    pub fn add_for(
+        self: &Arc<Self>,
+        when: When,
+        url: &str,
+        filename: &str,
+        dir: Option<PathBuf>,
+        total: Option<u64>,
+        quality: Option<Quality>,
+    ) -> Result<u64, String> {
         let url = parse_url(url)?;
         let filename = engine::sanitize_filename(filename);
         let mut state = self.lock();
@@ -375,7 +588,7 @@ impl Manager {
             session: Session::default(),
             qualities: Vec::new(),
         };
-        push(&mut state, id, download, quality, &dir, Status::Queued);
+        push(&mut state, id, download, quality, &dir, when);
         self.commit(state)?;
         Ok(id)
     }
@@ -471,7 +684,7 @@ impl Manager {
         let id = state.saved.next_id;
         state.saved.next_id += 1;
         let quality = download.qualities.first().map(|c| c.quality);
-        let filename = push(&mut state, id, download, quality, &dir, Status::Queued);
+        let filename = push(&mut state, id, download, quality, &dir, When::Now);
         self.commit(state)?;
         Ok(Accepted {
             id,
@@ -512,14 +725,9 @@ impl Manager {
                 .folders
                 .insert(category, answer.dir.clone());
         }
-        let status = if answer.start {
-            Status::Queued
-        } else {
-            Status::Paused
-        };
         let best = download.qualities.first().map(|c| c.quality);
         let quality = best.map(|best| answer.quality.unwrap_or(best));
-        push(&mut state, id, download, quality, &answer.dir, status);
+        push(&mut state, id, download, quality, &answer.dir, answer.when);
         self.commit(state)
     }
 
@@ -534,8 +742,22 @@ impl Manager {
         self.commit(state)
     }
 
+    /// Starts a download now, whatever it was waiting for.
     pub fn resume(self: &Arc<Self>, id: u64) -> Result<(), String> {
         let mut state = self.lock();
+        state.item(id)?.start_at = None;
+        resume_in(&mut state, id)?;
+        self.commit(state)
+    }
+
+    /// Leaves an unfinished download to the schedule.
+    pub fn schedule(self: &Arc<Self>, id: u64) -> Result<(), String> {
+        let mut state = self.lock();
+        let start = state.saved.settings.schedule().start(None, Now::get());
+        let item = state.item(id)?;
+        if item.status != Status::Completed {
+            item.start_at = Some(start);
+        }
         resume_in(&mut state, id)?;
         self.commit(state)
     }
@@ -570,6 +792,7 @@ impl Manager {
                     }
                     state.saved.items.retain(|i| i.id != id);
                     state.saved.sessions.remove(&id);
+                    state.recovering.remove(&id);
                     return self.commit(state);
                 };
                 running.finished.clone()
@@ -592,13 +815,19 @@ impl Manager {
         }
     }
 
-    /// Pauses everything and waits for the data to reach the disk.
+    /// Stops everything and waits for the data to reach the disk. What was running is still
+    /// on the list as queued, so it can continue the next time.
     pub async fn shutdown(self: &Arc<Self>) {
         let waiting: Vec<_> = {
             let mut state = self.lock();
             state.closing = true;
-            for id in ids(&state) {
-                let _ = pause_in(&mut state, id);
+            for item in &mut state.saved.items {
+                if item.status == Status::Downloading {
+                    item.status = Status::Queued;
+                }
+            }
+            for running in state.running.values() {
+                running.cancel.cancel();
             }
             state.running.values().map(|r| r.finished.clone()).collect()
         };
@@ -608,9 +837,11 @@ impl Manager {
         let _ = self.commit(self.lock());
     }
 
-    /// Undoes [`Manager::shutdown`], when the app stays open after all. Downloads stay paused.
-    pub fn reopen(&self) {
-        self.lock().closing = false;
+    /// Undoes [`Manager::shutdown`], when the app stays open after all.
+    pub fn reopen(self: &Arc<Self>) -> Result<(), String> {
+        let mut state = self.lock();
+        state.closing = false;
+        self.commit(state)
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -619,21 +850,23 @@ impl Manager {
 
     /// Starts whatever the limit allows, saves the list and tells the listeners.
     fn commit(self: &Arc<Self>, mut state: MutexGuard<'_, State>) -> Result<(), String> {
-        while !state.closing && state.running.len() < state.saved.settings.max_active {
-            // A download paused and resumed quickly may still be stopping; it waits its turn.
-            let State { saved, running, .. } = &mut *state;
-            let ready = |i: &&mut Item| i.status == Status::Queued && !running.contains_key(&i.id);
-            let Some(item) = saved.items.iter_mut().find(ready) else {
-                break;
-            };
+        let now = Now::get();
+        state.arrange(now);
+        while let Some(next) = state.ready(now) {
+            let item = &mut state.saved.items[next];
             item.status = Status::Downloading;
+            item.error = None;
             let item = item.clone();
-            let session = saved
+            let session = state
+                .saved
                 .sessions
                 .get(&item.id)
                 .and_then(|s| Session::unseal(s));
             let options = Options {
                 connections: state.saved.settings.connections,
+                // After this, others get their turn while it waits to recover.
+                max_retries: 5,
+                limiter: self.limiter.clone(),
                 ..Options::default()
             };
             let (cancel, finished) = (CancellationToken::new(), CancellationToken::new());
@@ -705,7 +938,9 @@ impl Manager {
         state.running.remove(&id);
         if matches!(result, Ok(Outcome::Completed(_))) {
             state.saved.sessions.remove(&id);
+            state.recovering.remove(&id);
         }
+        let recovering = result.as_ref().is_err_and(|e| state.recover(id, e));
         if let Ok(item) = state.item(id) {
             match result {
                 Ok(Outcome::Completed(path)) => {
@@ -725,8 +960,13 @@ impl Manager {
                 }
                 // Pausing already set the status, and it may have been resumed since.
                 Ok(Outcome::Paused) => {}
+                // It was paused, or its time was over, just as it lost the connection.
+                Err(_) if item.status != Status::Downloading => {}
                 Err(e) => {
-                    item.status = Status::Failed;
+                    item.status = match recovering {
+                        true => Status::Queued,
+                        false => Status::Failed,
+                    };
                     item.error = Some(message::describe(&e));
                 }
             }
@@ -801,7 +1041,7 @@ fn push(
     download: Pending,
     quality: Option<Quality>,
     dir: &Path,
-    status: Status,
+    when: When,
 ) -> String {
     let Pending {
         url,
@@ -820,21 +1060,25 @@ fn push(
     if !empty && let Some(sealed) = session.seal() {
         state.saved.sessions.insert(id, sealed);
     }
+    let now = Now::get();
+    let schedule = state.saved.settings.schedule();
     state.saved.items.push(Item {
         id,
         url: url.into(),
         filename: filename.clone(),
         dir: dir.to_path_buf(),
-        status,
+        status: match when {
+            When::Later => Status::Paused,
+            When::Now | When::Scheduled => Status::Queued,
+        },
         error: None,
         total,
         downloaded: 0,
         resumable: None,
         safety: None,
         quality,
-        added_at: SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis() as u64),
+        added_at: now.unix,
+        start_at: (when == When::Scheduled).then(|| schedule.start(None, now)),
     });
     filename
 }
@@ -862,7 +1106,9 @@ fn pause_in(state: &mut State, id: u64) -> Result<(), String> {
     let item = state.item(id)?;
     if matches!(item.status, Status::Queued | Status::Downloading) {
         item.status = Status::Paused;
+        item.error = None;
     }
+    state.recovering.remove(&id);
     if let Some(running) = state.running.get(&id) {
         running.cancel.cancel();
     }
@@ -871,9 +1117,13 @@ fn pause_in(state: &mut State, id: u64) -> Result<(), String> {
 
 fn resume_in(state: &mut State, id: u64) -> Result<(), String> {
     let item = state.item(id)?;
-    if matches!(item.status, Status::Paused | Status::Failed) {
+    if matches!(
+        item.status,
+        Status::Paused | Status::Failed | Status::Queued
+    ) {
         item.status = Status::Queued;
         item.error = None;
+        state.recovering.remove(&id);
     }
     Ok(())
 }

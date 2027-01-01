@@ -7,13 +7,14 @@
 mod error;
 mod filename;
 mod http;
+mod limit;
 mod segmented;
 mod storage;
 pub mod stream;
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use reqwest::{Client, Url, header::HeaderMap};
 use tokio::sync::watch;
@@ -22,6 +23,7 @@ use tokio_util::sync::CancellationToken;
 pub use error::Error;
 pub use filename::sanitize as sanitize_filename;
 pub use http::{RemoteFile, client, client_with_cookies, probe};
+pub use limit::Limiter;
 pub use reqwest;
 pub use storage::{Segment, discard_partial, part_path, saved_bytes};
 
@@ -37,6 +39,8 @@ pub struct Options {
     /// Longest silence from the server before reconnecting.
     pub read_timeout: Duration,
     pub checkpoint_every: Duration,
+    /// Share one between downloads to limit them together.
+    pub limiter: Arc<Limiter>,
 }
 
 impl Default for Options {
@@ -49,6 +53,7 @@ impl Default for Options {
             connect_timeout: Duration::from_secs(20),
             read_timeout: Duration::from_secs(30),
             checkpoint_every: Duration::from_secs(2),
+            limiter: Arc::default(),
         }
     }
 }
@@ -99,6 +104,8 @@ pub enum Outcome {
 }
 
 pub(crate) const WRITE_BUFFER: usize = 256 * 1024;
+/// Slow connections write before the buffer is full, so that progress stays visible.
+pub(crate) const WRITE_EVERY: Duration = Duration::from_millis(500);
 
 pub async fn download(
     client: &Client,
@@ -197,7 +204,7 @@ async fn single(
     let mut attempt = 0;
     loop {
         let result = tokio::select! {
-            r = single_attempt(client, request, remote, &file, progress) => r,
+            r = single_attempt(client, request, options, remote, &file, progress) => r,
             _ = cancel.cancelled() => Err(Error::Cancelled),
         };
         match result {
@@ -213,6 +220,7 @@ async fn single(
 async fn single_attempt(
     client: &Client,
     request: &Request,
+    options: &Options,
     remote: &RemoteFile,
     file: &Arc<std::fs::File>,
     progress: &watch::Sender<Progress>,
@@ -223,11 +231,16 @@ async fn single_attempt(
     let total = response.content_length().or(remote.total);
     let mut pos = 0u64;
     let mut buf = Vec::with_capacity(WRITE_BUFFER);
+    let mut written = Instant::now();
     loop {
         let chunk = response.chunk().await?;
         let ended = chunk.is_none();
-        buf.extend_from_slice(&chunk.unwrap_or_default());
-        if buf.len() >= WRITE_BUFFER || (ended && !buf.is_empty()) {
+        let chunk = chunk.unwrap_or_default();
+        buf.extend_from_slice(&chunk);
+        options.limiter.take(chunk.len()).await;
+        let due = buf.len() >= WRITE_BUFFER || written.elapsed() >= WRITE_EVERY;
+        if (due || ended) && !buf.is_empty() {
+            written = Instant::now();
             let n = buf.len() as u64;
             buf = write(file, buf, pos).await?;
             pos += n;

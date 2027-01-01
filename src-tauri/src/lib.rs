@@ -1,3 +1,5 @@
+mod autostart;
+mod awake;
 mod browser;
 mod tray;
 mod update;
@@ -8,13 +10,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use downriver_manager::{
-    Answer, Category, Inspection, Item, Manager, Quality, Question, Settings, Status, View,
+    Answer, Category, Inspection, Item, Manager, Quality, Question, Settings, Status, View, When,
 };
 use tauri::{
     AppHandle, Emitter, Manager as _, RunEvent, State, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder, WindowEvent,
 };
 
+use awake::Awake;
 use tauri_plugin_notification::NotificationExt;
 
 /// The window defined in tauri.conf.json.
@@ -46,8 +49,24 @@ async fn add(
     dir: PathBuf,
     total: Option<u64>,
     quality: Option<Quality>,
+    when: When,
 ) -> Result<u64, String> {
-    downloads.add(&url, &filename, Some(dir), total, quality)
+    downloads.add_for(when, &url, &filename, Some(dir), total, quality)
+}
+
+#[tauri::command]
+async fn schedule(downloads: Downloads<'_>, id: u64) -> Result<(), String> {
+    downloads.schedule(id)
+}
+
+#[tauri::command]
+async fn autostart() -> bool {
+    autostart::is_on()
+}
+
+#[tauri::command]
+async fn set_autostart(on: bool) -> Result<(), String> {
+    autostart::set(on)
 }
 
 #[tauri::command]
@@ -200,10 +219,14 @@ fn notify_ended(app: &AppHandle, known: &mut HashMap<u64, Option<Status>>, list:
     known.retain(|id, _| list.iter().any(|v| v.item.id == *id));
 }
 
-/// Passes changes to the window and the tray icon, at most four times a second.
+/// Passes changes to the windows, the tray icon and Windows itself, at most four times a second.
 async fn publish(app: AppHandle, downloads: Arc<Manager>) {
     let mut changed = downloads.subscribe();
+    // Whatever started before this counts as a change too.
+    changed.mark_changed();
     let mut shown = None;
+    let mut settings = downloads.settings();
+    let mut awake = Awake::new();
     let mut known = downloads
         .list()
         .iter()
@@ -220,6 +243,20 @@ async fn publish(app: AppHandle, downloads: Arc<Manager>) {
             tray::show_count(&app, active);
             shown = Some(active);
         }
+        let latest = downloads.settings();
+        if latest != settings {
+            tray::show_limit(&app, &latest);
+            let _ = app.emit("settings", &latest);
+            settings = latest;
+        }
+        // One that waits for its server to come back counts too, or the PC could fall asleep
+        // before it does.
+        let waiting = |v: &View| v.item.status == Status::Queued && v.item.error.is_some();
+        let busy = active > 0 || list.iter().any(waiting);
+        awake.update(
+            busy && settings.keep_awake,
+            downloads.next_start().filter(|_| settings.keep_awake),
+        );
         if !app.webview_windows().is_empty() {
             let _ = app.emit("downloads", list);
         }
@@ -305,7 +342,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let download_dir = app.path().download_dir()?;
     let downloads = Manager::open(&data_dir, download_dir)?;
     app.manage(downloads.clone());
-    tray::create(app)?;
+    tray::create(app, &downloads.settings())?;
     browser::connect(app.handle(), downloads.clone(), &data_dir);
     // The browser starts the app this way, to download without a window popping up.
     let given = |arg| std::env::args().any(|a| a == arg);
@@ -313,6 +350,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         create_window(app.handle())?;
     }
     tauri::async_runtime::spawn(publish(app.handle().clone(), downloads.clone()));
+    let starting = downloads.clone();
+    tauri::async_runtime::spawn(async move { starting.start().await });
     // While working on the app, only check when asked.
     if !cfg!(debug_assertions) {
         tauri::async_runtime::spawn(update::watch(app.handle().clone(), downloads));
@@ -349,6 +388,9 @@ pub fn run() {
             question,
             answer,
             open_details,
+            schedule,
+            autostart,
+            set_autostart,
             update::update_offer,
             update::check_for_update,
             update::decline_update,

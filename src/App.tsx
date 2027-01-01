@@ -53,6 +53,12 @@ export default function App() {
   }, [run]);
 
   useEffect(() => {
+    // The tray menu and the windows of downloads can change them too.
+    const listening = api.onSettings(setSettings);
+    return () => void listening.then((stop) => stop());
+  }, []);
+
+  useEffect(() => {
     const listening = api.onUpdateOffer(setNewVersion);
     run(listening.then(async () => setNewVersion(await api.updateOffer())));
     return () => void listening.then((stop) => stop());
@@ -93,18 +99,6 @@ export default function App() {
     else run(api.openFile(d.id));
   }
 
-  async function openSettings() {
-    // A download's own window can change them too.
-    setSettings(await api.settings());
-    setOpen({ dialog: "settings" });
-  }
-
-  function closeAdd() {
-    close();
-    // The dialog can change a category's folder.
-    run(api.settings().then(setSettings));
-  }
-
   function remove(d: Download) {
     if (d.status === "completed") run(api.remove(d.id));
     else setOpen({ dialog: "remove", download: d });
@@ -122,7 +116,7 @@ export default function App() {
         <button disabled={stopped.length === 0} onClick={() => run(api.resumeAll())}>
           Resume all
         </button>
-        <button className="last" onClick={() => run(openSettings())}>
+        <button className="last" onClick={() => setOpen({ dialog: "settings" })}>
           Settings
         </button>
       </header>
@@ -167,7 +161,11 @@ export default function App() {
                 {f.label} <span>{downloads.filter((d) => inFilter(d, f.id)).length}</span>
               </button>
             ))}
-            {speed > 0 && <output>{bytes(speed)}/s</output>}
+            {speed > 0 && (
+              <output>
+                {bytes(speed)}/s{settings.limitSpeed && <span> of {bytes(settings.speedLimit)}/s allowed</span>}
+              </output>
+            )}
           </nav>
           {shown.length === 0 && <p className="none">{filters.find((f) => f.id === filter)!.empty}</p>}
           <ul>
@@ -179,7 +177,7 @@ export default function App() {
       )}
 
       {open?.dialog === "add" && (
-        <AddDialog initialUrl={open.url} settings={settings} onClose={closeAdd} />
+        <AddDialog initialUrl={open.url} settings={settings} onClose={close} />
       )}
       {open?.dialog === "settings" && (
         <SettingsDialog
@@ -190,7 +188,7 @@ export default function App() {
           onUpdate={(version) => setOpen({ dialog: "update", version })}
         />
       )}
-      {open?.dialog === "update" && <UpdateDialog version={open.version} downloads={active} onClose={close} />}
+      {open?.dialog === "update" && <UpdateDialog version={open.version} downloads={active} continues={settings.continueDownloads} onClose={close} />}
       {open?.dialog === "extension" && <ExtensionDialog onClose={closeExtension} />}
       {open?.dialog === "open" && (
         <OpenDialog download={open.download} onClose={close} onOpen={() => run(api.openFile(open.download.id))} />

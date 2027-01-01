@@ -41,11 +41,13 @@ export interface Question {
   qualities: QualityChoice[];
 }
 
+export type When = "now" | "later" | "scheduled";
+
 export interface Answer {
   filename: string;
   dir: string;
   remember: Category | null;
-  start: boolean;
+  when: When;
   quality: Quality | null;
 }
 
@@ -55,10 +57,13 @@ export interface Download {
   filename: string;
   dir: string;
   status: Status;
+  /** Why it failed or, while queued, what it is waiting to recover from. */
   error: string | null;
   total: number | null;
   downloaded: number;
   addedAt: number;
+  /** Set for scheduled downloads: when this one starts, or did. */
+  startAt: number | null;
   speed: number;
   connections: { state: ConnectionState; downloaded: number }[];
   resumable: boolean | null;
@@ -82,6 +87,14 @@ export interface Settings {
   askFromBrowser: boolean;
   showDetails: boolean;
   checkForUpdates: boolean;
+  continueDownloads: boolean;
+  keepAwake: boolean;
+  limitSpeed: boolean;
+  /** Bytes per second. */
+  speedLimit: number;
+  /** Minutes since midnight. */
+  scheduleFrom: number;
+  scheduleUntil: number | null;
 }
 
 export interface ExtensionStatus {
@@ -102,12 +115,24 @@ export interface UpdateProgress {
   total: number | null;
 }
 
+/** When a download that waits for its time will start, if it does. */
+export function scheduledFor(d: Download): number | null {
+  return d.status === "queued" && d.startAt !== null && d.startAt > Date.now() ? d.startAt : null;
+}
+
+/** What a download that lost its connection is waiting to recover from, if it is. */
+export function trouble(d: Download): string | null {
+  if (d.status !== "queued" || !d.error) return null;
+  return `${d.error.replace(/ Try again later\.$/, "")} Downriver will keep trying.`;
+}
+
 export const api = {
   list: () => invoke<Download[]>("list"),
   inspect: (url: string) => invoke<Inspection>("inspect", { url }),
-  add: (d: { url: string; filename: string; dir: string; total: number | null; quality: Quality | null }) => invoke<number>("add", d),
+  add: (d: { url: string; filename: string; dir: string; total: number | null; quality: Quality | null; when: When }) => invoke<number>("add", d),
   pause: (id: number) => invoke<void>("pause", { id }),
   resume: (id: number) => invoke<void>("resume", { id }),
+  schedule: (id: number) => invoke<void>("schedule", { id }),
   pauseAll: () => invoke<void>("pause_all"),
   resumeAll: () => invoke<void>("resume_all"),
   remove: (id: number) => invoke<void>("remove", { id }),
@@ -115,6 +140,8 @@ export const api = {
   showInFolder: (id: number) => invoke<void>("show_in_folder", { id }),
   settings: () => invoke<Settings>("settings"),
   setSettings: (settings: Settings) => invoke<void>("set_settings", { settings }),
+  autostart: () => invoke<boolean>("autostart"),
+  setAutostart: (on: boolean) => invoke<void>("set_autostart", { on }),
   folders: () => invoke<Folder[]>("folders"),
   question: (id: number) => invoke<Question | null>("question", { id }),
   answer: (id: number, answer: Answer) => invoke<void>("answer", { id, answer }),
@@ -129,5 +156,6 @@ export const api = {
   installUpdate: () => invoke<void>("install_update"),
   onUpdateOffer: (f: (version: string | null) => void) => listen<string | null>("update", (e) => f(e.payload)),
   onUpdateProgress: (f: (p: UpdateProgress) => void) => listen<UpdateProgress>("update-progress", (e) => f(e.payload)),
+  onSettings: (f: (settings: Settings) => void) => listen<Settings>("settings", (e) => f(e.payload)),
   onChange: (f: (list: Download[]) => void) => listen<Download[]>("downloads", (e) => f(e.payload)),
 };
